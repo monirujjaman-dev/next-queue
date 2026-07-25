@@ -140,6 +140,32 @@ internal sealed class DapperQueueOperations(SqlConnectionFactory connectionFacto
             new { PUBLIC_ID = publicId },
             cancellationToken);
 
+    public async Task<QueueItemUpdateOutcome> UpdatePendingAsync(
+        PendingQueueItemUpdate update,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = connectionFactory.Create();
+        var command = new CommandDefinition(
+            "[NQ].[USP_QUEUE_ITEM_UPDATE_PENDING]",
+            new
+            {
+                PUBLIC_ID = update.PublicId,
+                EXPECTED_ROW_VERSION = update.ExpectedRowVersion,
+                PAYLOAD = update.Payload,
+                ITEM_CORRELATION_ID = update.CorrelationId,
+                PRIORITY = update.Priority,
+                AVAILABLE_AT_UTC = update.AvailableAtUtc,
+                USER_ID = update.UserId,
+                ACTOR_NAME = update.ActorName,
+                AUDIT_CORRELATION_ID = update.AuditCorrelationId,
+                TRACE_ID = update.TraceId,
+                IP_ADDRESS = update.IpAddress
+            },
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken);
+        return (QueueItemUpdateOutcome)await connection.ExecuteScalarAsync<int>(command);
+    }
+
     public async Task<Guid?> ReplayDeadLetterAsync(
         Guid publicId,
         string actor,

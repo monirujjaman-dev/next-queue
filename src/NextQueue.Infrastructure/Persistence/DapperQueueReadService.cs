@@ -126,10 +126,12 @@ internal sealed class DapperQueueReadService(SqlConnectionFactory connectionFact
                 qi.ATTEMPT_COUNT AS AttemptCount, qi.PRIORITY AS Priority,
                 qi.ENQUEUED_AT_UTC AS EnqueuedAtUtc, qi.AVAILABLE_AT_UTC AS AvailableAtUtc,
                 qi.COMPLETED_AT_UTC AS CompletedAtUtc, qi.CORRELATION_ID AS CorrelationId,
+                qi.SCHEMA_VERSION AS SchemaVersion,
                 {payloadExpression} AS Payload, qi.IDEMPOTENCY_KEY AS IdempotencyKey,
                 qi.LAST_ERROR_CODE AS LastErrorCode, qi.LAST_ERROR_MESSAGE AS LastErrorMessage,
                 qi.WORKER_INSTANCE_ID AS WorkerInstanceId, qi.LEASE_EXPIRES_AT_UTC AS LeaseExpiresAtUtc,
-                qi.LEASE_GENERATION AS LeaseGeneration, qi.REPLAY_OF_QUEUE_ITEM_ID AS ReplayOfQueueItemId
+                qi.LEASE_GENERATION AS LeaseGeneration, qi.REPLAY_OF_QUEUE_ITEM_ID AS ReplayOfQueueItemId,
+                qi.ROW_VERSION AS RowVersion
             FROM NQ.QUEUE_ITEM qi
             INNER JOIN NQ.QUEUE_DEFINITION q ON q.ID = qi.QUEUE_DEFINITION_ID
             WHERE qi.PUBLIC_ID = @PUBLIC_ID;
@@ -159,6 +161,7 @@ internal sealed class DapperQueueReadService(SqlConnectionFactory connectionFact
                 row.Id, row.PublicId, row.QueueName, row.MessageType,
                 row.Status, row.AttemptCount, row.Priority, row.EnqueuedAtUtc,
                 row.AvailableAtUtc, row.CompletedAtUtc, row.CorrelationId),
+            row.SchemaVersion,
             row.Payload,
             row.IdempotencyKey,
             row.LastErrorCode,
@@ -167,6 +170,7 @@ internal sealed class DapperQueueReadService(SqlConnectionFactory connectionFact
             row.LeaseExpiresAtUtc,
             row.LeaseGeneration,
             row.ReplayOfQueueItemId,
+            Convert.ToBase64String(row.RowVersion),
             attempts);
     }
 
@@ -246,6 +250,7 @@ internal sealed class DapperQueueReadService(SqlConnectionFactory connectionFact
         public Guid PublicId { get; init; }
         public string QueueName { get; init; } = string.Empty;
         public string MessageType { get; init; } = string.Empty;
+        public int SchemaVersion { get; init; }
         public QueueItemStatus Status { get; init; }
         public int AttemptCount { get; init; }
         public short Priority { get; init; }
@@ -261,5 +266,6 @@ internal sealed class DapperQueueReadService(SqlConnectionFactory connectionFact
         public DateTime? LeaseExpiresAtUtc { get; init; }
         public long LeaseGeneration { get; init; }
         public long? ReplayOfQueueItemId { get; init; }
+        public byte[] RowVersion { get; init; } = [];
     }
 }

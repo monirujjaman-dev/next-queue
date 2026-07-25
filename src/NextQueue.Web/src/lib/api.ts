@@ -85,9 +85,12 @@ export type QueueDefinition = {
   heartbeatSeconds: number
   maxAttempts: number
   backoffStrategy: BackoffStrategy
+  initialRetryDelaySeconds: number
+  maximumRetryDelaySeconds: number
   payloadLimitBytes: number
   hotRetentionDays: number
   archiveRetentionDays: number
+  rowVersion: string
 }
 
 export type QueueHealth = {
@@ -129,6 +132,32 @@ export type QueueItem = {
   availableAtUtc: string
   completedAtUtc?: string
   correlationId?: string
+}
+
+export type QueueItemAttempt = {
+  attemptNumber: number
+  status: string
+  worker: string
+  startedAtUtc: string
+  completedAtUtc?: string
+  durationMilliseconds?: number
+  errorCode?: string
+  errorMessage?: string
+}
+
+export type QueueItemDetail = {
+  item: QueueItem
+  schemaVersion: number
+  payload?: string
+  idempotencyKey: string
+  lastErrorCode?: string
+  lastErrorMessage?: string
+  workerInstanceId?: string
+  leaseExpiresAtUtc?: string
+  leaseGeneration: number
+  replayOfQueueItemId?: number
+  rowVersion: string
+  attempts: QueueItemAttempt[]
 }
 
 export type Worker = {

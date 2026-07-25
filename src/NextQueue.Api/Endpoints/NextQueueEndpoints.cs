@@ -362,6 +362,7 @@ internal static class NextQueueEndpoints
 
         items.MapGet("/{publicId:guid}", async (
             Guid publicId,
+            HttpContext context,
             ClaimsPrincipal principal,
             IQueueReadService readService,
             CancellationToken cancellationToken) =>
@@ -371,8 +372,54 @@ internal static class NextQueueEndpoints
                 principal.IsInRole(ApplicationRoles.Operator) ||
                 principal.IsInRole(ApplicationRoles.Auditor);
             var result = await readService.GetItemAsync(publicId, includePayload, cancellationToken);
-            return result is null ? Results.NotFound() : Results.Ok(result);
+            if (result is null) return Results.NotFound();
+            context.Response.Headers.ETag = QuoteEtag(result.RowVersion);
+            return Results.Ok(result);
         });
+
+        items.MapPut("/{publicId:guid}", async (
+            Guid publicId,
+            UpdateQueueItemRequest request,
+            HttpContext context,
+            IRequestDispatcher dispatcher,
+            IQueueReadService readService,
+            NextQueueDbContext dbContext,
+            CancellationToken cancellationToken) =>
+        {
+            var ifMatch = context.Request.Headers.IfMatch.ToString();
+            if (string.IsNullOrWhiteSpace(ifMatch))
+                return Results.Problem(
+                    statusCode: StatusCodes.Status428PreconditionRequired,
+                    title: "If-Match is required.");
+
+            await dispatcher.SendAsync<UpdatePendingQueueItemCommand, bool>(
+                new UpdatePendingQueueItemCommand(
+                    publicId,
+                    ifMatch.Trim().Trim('"'),
+                    request.Payload.GetRawText(),
+                    request.CorrelationId,
+                    request.Priority,
+                    request.AvailableAtUtc),
+                cancellationToken);
+            await AddUserEventAsync(
+                dbContext,
+                context,
+                "QUEUE_ITEM_UPDATED",
+                true,
+                publicId.ToString(),
+                cancellationToken);
+
+            var result = await readService.GetItemAsync(
+                publicId,
+                includePayload: true,
+                cancellationToken);
+            if (result is null) return Results.NotFound();
+            context.Response.Headers.ETag = QuoteEtag(result.RowVersion);
+            return Results.Ok(result);
+        })
+            .AddEndpointFilter<AntiforgeryEndpointFilter>()
+            .RequireAuthorization(policy => policy.RequireRole(
+                ApplicationRoles.Admin, ApplicationRoles.Operator));
 
         items.MapPost("/{publicId:guid}/cancel", async (
             Guid publicId,
@@ -764,6 +811,12 @@ internal static class NextQueueEndpoints
         int PayloadLimitBytes,
         int HotRetentionDays,
         int ArchiveRetentionDays);
+
+    private sealed record UpdateQueueItemRequest(
+        System.Text.Json.JsonElement Payload,
+        string? CorrelationId,
+        short Priority,
+        DateTime AvailableAtUtc);
 
     private sealed record CreateApiClientRequest(
         string Name,

@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -41,6 +42,22 @@ public sealed class SecurityBoundaryTests : IClassFixture<NextQueueApiFactory>
         Assert.True(response.Headers.Contains("Content-Security-Policy"));
         Assert.True(response.Headers.Contains("X-Content-Type-Options"));
         Assert.True(response.Headers.Contains("Permissions-Policy"));
+    }
+
+    [Fact]
+    public async Task QueueItemEdit_RejectsAnonymousCallers()
+    {
+        var response = await _client.PutAsJsonAsync(
+            $"/api/v1/items/{Guid.NewGuid()}",
+            new
+            {
+                payload = new { message = "not authorized" },
+                correlationId = "anonymous",
+                priority = 50,
+                availableAtUtc = DateTime.UtcNow
+            });
+
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, response.StatusCode);
     }
 }
 

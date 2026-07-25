@@ -7,6 +7,124 @@ namespace NextQueue.Infrastructure.IntegrationTests;
 public sealed class SqlQueueConcurrencyTests
 {
     [Fact]
+    public async Task PendingItemEdit_RequiresCurrentRowVersion_AndPendingStatus()
+    {
+        var connectionString = Environment.GetEnvironmentVariable(
+            "NEXTQUEUE_INTEGRATION_CONNECTION_STRING");
+        if (string.IsNullOrWhiteSpace(connectionString))
+            return;
+
+        var queueName = $"TEST.EDIT.{Guid.NewGuid():N}";
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        await connection.ExecuteAsync("""
+            INSERT NQ.QUEUE_DEFINITION
+                (NAME, DISPLAY_NAME, PROCESSING_MODE, IS_ENABLED, IS_PAUSED,
+                 MAX_CONCURRENCY, BATCH_SIZE, LEASE_SECONDS, HEARTBEAT_SECONDS,
+                 MAX_ATTEMPTS, BACKOFF_STRATEGY, INITIAL_RETRY_DELAY_SECONDS,
+                 MAXIMUM_RETRY_DELAY_SECONDS, PAYLOAD_LIMIT_BYTES,
+                 HOT_RETENTION_DAYS, ARCHIVE_RETENTION_DAYS,
+                 CREATED_AT_UTC, UPDATED_AT_UTC)
+            VALUES
+                (@QueueName, N'Edit test', 1, 1, 0,
+                 1, 1, 120, 30, 5, 3, 1, 60, 262144, 7, 90,
+                 SYSUTCDATETIME(), SYSUTCDATETIME());
+            """, new { QueueName = queueName });
+
+        Guid publicId = Guid.Empty;
+        try
+        {
+            var enqueued = await connection.QuerySingleAsync(new CommandDefinition(
+                "[NQ].[USP_QUEUE_ITEM_ENQUEUE_INTERNAL]",
+                new
+                {
+                    PRODUCER_ID = Guid.NewGuid(),
+                    QUEUE_NAME = queueName,
+                    MESSAGE_TYPE = "SYSTEM.PROBE",
+                    SCHEMA_VERSION = 1,
+                    PAYLOAD = """{"value":"before"}""",
+                    IDEMPOTENCY_KEY = Guid.NewGuid().ToString("N"),
+                    CORRELATION_ID = "before",
+                    PRIORITY = 10,
+                    AVAILABLE_AT_UTC = DateTime.UtcNow.AddMinutes(10)
+                },
+                commandType: CommandType.StoredProcedure));
+            publicId = (Guid)enqueued.QueueItemId;
+            var originalRowVersion = await connection.ExecuteScalarAsync<byte[]>(
+                "SELECT ROW_VERSION FROM NQ.QUEUE_ITEM WHERE PUBLIC_ID = @PublicId;",
+                new { PublicId = publicId })
+                ?? throw new InvalidOperationException("Enqueued item row version was not found.");
+            var availableAtUtc = DateTime.UtcNow.AddHours(1);
+
+            var updated = await ExecutePendingUpdateAsync(
+                connection,
+                publicId,
+                originalRowVersion,
+                """{"value":"after"}""",
+                "after",
+                90,
+                availableAtUtc);
+            Assert.Equal(1, updated);
+
+            var row = await connection.QuerySingleAsync(
+                """
+                SELECT PAYLOAD, CORRELATION_ID, PRIORITY
+                FROM NQ.QUEUE_ITEM
+                WHERE PUBLIC_ID = @PublicId;
+                """,
+                new { PublicId = publicId });
+            Assert.Equal("""{"value":"after"}""", (string)row.PAYLOAD);
+            Assert.Equal("after", (string)row.CORRELATION_ID);
+            Assert.Equal((short)90, (short)row.PRIORITY);
+
+            var stale = await ExecutePendingUpdateAsync(
+                connection,
+                publicId,
+                originalRowVersion,
+                """{"value":"stale"}""",
+                null,
+                5,
+                availableAtUtc);
+            Assert.Equal(3, stale);
+
+            await connection.ExecuteScalarAsync<int>(new CommandDefinition(
+                "[NQ].[USP_QUEUE_ITEM_REQUEST_CANCEL]",
+                new { PUBLIC_ID = publicId },
+                commandType: CommandType.StoredProcedure));
+            var cancelledRowVersion = await connection.ExecuteScalarAsync<byte[]>(
+                "SELECT ROW_VERSION FROM NQ.QUEUE_ITEM WHERE PUBLIC_ID = @PublicId;",
+                new { PublicId = publicId })
+                ?? throw new InvalidOperationException("Cancelled item row version was not found.");
+            var notPending = await ExecutePendingUpdateAsync(
+                connection,
+                publicId,
+                cancelledRowVersion,
+                """{"value":"cancelled"}""",
+                null,
+                5,
+                availableAtUtc);
+            Assert.Equal(2, notPending);
+        }
+        finally
+        {
+            if (publicId != Guid.Empty)
+            {
+                await connection.ExecuteAsync(
+                    "DELETE FROM AUDIT.AUDIT_LOG WHERE ENTITY_TYPE = 'QueueItem' AND ENTITY_ID = @EntityId;",
+                    new { EntityId = publicId.ToString() });
+            }
+            await connection.ExecuteAsync("""
+                DELETE qi
+                FROM NQ.QUEUE_ITEM qi
+                INNER JOIN NQ.QUEUE_DEFINITION q ON q.ID = qi.QUEUE_DEFINITION_ID
+                WHERE q.NAME = @QueueName;
+                DELETE FROM NQ.INBOX_MESSAGE WHERE QUEUE_NAME = @QueueName;
+                DELETE FROM NQ.QUEUE_DEFINITION WHERE NAME = @QueueName;
+                """, new { QueueName = queueName });
+        }
+    }
+
+    [Fact]
     public async Task ParallelWorkers_ClaimDisjointItems_AndStaleCompletionIsRejected()
     {
         var connectionString = Environment.GetEnvironmentVariable(
@@ -111,6 +229,32 @@ public sealed class SqlQueueConcurrencyTests
             commandType: CommandType.StoredProcedure));
         return rows.ToList();
     }
+
+    private static Task<int> ExecutePendingUpdateAsync(
+        SqlConnection connection,
+        Guid publicId,
+        byte[] rowVersion,
+        string payload,
+        string? correlationId,
+        short priority,
+        DateTime availableAtUtc) =>
+        connection.ExecuteScalarAsync<int>(new CommandDefinition(
+            "[NQ].[USP_QUEUE_ITEM_UPDATE_PENDING]",
+            new
+            {
+                PUBLIC_ID = publicId,
+                EXPECTED_ROW_VERSION = rowVersion,
+                PAYLOAD = payload,
+                ITEM_CORRELATION_ID = correlationId,
+                PRIORITY = priority,
+                AVAILABLE_AT_UTC = availableAtUtc,
+                USER_ID = (Guid?)null,
+                ACTOR_NAME = "INTEGRATION_TEST",
+                AUDIT_CORRELATION_ID = "integration",
+                TRACE_ID = (string?)null,
+                IP_ADDRESS = (string?)null
+            },
+            commandType: CommandType.StoredProcedure));
 
     private sealed class ClaimRow
     {

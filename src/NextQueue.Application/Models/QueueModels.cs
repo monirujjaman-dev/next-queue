@@ -36,7 +36,7 @@ public sealed record DashboardSummary(
 
 public sealed class QueueHealth
 {
-    public string Name { get; set; }
+    public string Name { get; set; } = string.Empty;
     public bool IsPaused { get; set;  }
     public long Pending { get; set;  }
     public long Processing { get; set;  }
@@ -80,6 +80,7 @@ public sealed record QueueItemSummary(
 
 public sealed record QueueItemDetail(
     QueueItemSummary Item,
+    int SchemaVersion,
     string? Payload,
     string IdempotencyKey,
     string? LastErrorCode,
@@ -88,6 +89,7 @@ public sealed record QueueItemDetail(
     DateTime? LeaseExpiresAtUtc,
     long LeaseGeneration,
     long? ReplayOfQueueItemId,
+    string RowVersion,
     IReadOnlyList<AttemptDetail> Attempts);
 
 public sealed record AttemptDetail(

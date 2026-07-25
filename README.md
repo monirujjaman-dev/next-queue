@@ -415,7 +415,7 @@ Important routes:
 |---|---|
 | Session | `auth/antiforgery`, `login`, `logout`, `me`, `change-password` |
 | Queues | list, detail, create, `PUT`, soft-disable, enable, pause, resume |
-| Items | enqueue, search, detail/attempts, cancel, replay |
+| Items | enqueue, search, detail/attempts, pending-item `PUT`, cancel, replay |
 | Operations | dashboard, workers, schedules, system time zone, SignalR hub |
 | Security | users, API clients, audit logs, user events |
 | Health | `/health/live`, `/health/ready` |
@@ -468,6 +468,34 @@ curl -X PUT "https://queue.example.com/api/v1/queues/ORDERS.PROCESS" \
 ```
 
 Missing `If-Match` returns 428. A stale ETag returns 412.
+
+### Inspect and edit a pending item
+
+`GET /api/v1/items/{publicId}` returns the item, payload when the caller's role
+permits it, attempt history, immutable processing identity, and a row-version
+`ETag`. An `ADMIN` or `OPERATOR` can edit only an item that is still `PENDING`:
+
+```bash
+curl -X PUT "https://queue.example.com/api/v1/items/ITEM_PUBLIC_GUID" \
+  -H 'If-Match: "AAAAAAAACFM="' \
+  -H "X-XSRF-TOKEN: TOKEN_FROM_ANTIFORGERY_ENDPOINT" \
+  -H "Content-Type: application/json" \
+  -b cookies.txt \
+  --data '{
+    "payload": { "orderId": 4387, "forceReview": true },
+    "correlationId": "order-4387-review",
+    "priority": 80,
+    "availableAtUtc": "2026-07-25T09:30:00.0000000Z"
+  }'
+```
+
+The update transaction rechecks `PENDING` status and row version under an
+update lock, enforces the queue-specific payload limit, updates the inbox
+payload hash, and writes a redacted audit record containing payload hashes
+rather than payload content. Queue name, message type, schema version,
+idempotency key, attempt history, and lease state cannot be edited. A worker
+claim racing the update wins or loses atomically: the item is never modified
+after it becomes `PROCESSING`.
 
 Cookie-authenticated mutations require the antiforgery token returned by
 `GET /api/v1/auth/antiforgery` in the `X-XSRF-TOKEN` header. The React client
@@ -625,7 +653,8 @@ to `ADMIN` and `AUDITOR`.
 ## React operations plane
 
 The accessible responsive UI includes login, mandatory password replacement,
-overview, named queues, queue creation and pause/resume, item explorer, dead
+overview, named queues, queue creation, details, editing and pause/resume, item
+explorer with payload/attempt details and guarded pending-item editing, dead
 letters, TickerQ schedules, worker fleet, users, API clients, audit logs, user
 events, and system settings.
 
@@ -637,11 +666,13 @@ Interaction features include:
 - live aggregated dashboard updates over SignalR;
 - Zod and React Hook Form immediate validation;
 - backend FluentValidation as the authoritative boundary;
+- row-version conflict handling for queue and pending-item edit dialogs;
 - keyset-paginated APIs suitable for virtualized grids.
 
-The browser displays UTC data in `Asia/Dhaka`. Viewer access deliberately omits
-payloads. The API limits payloads to authorized roles even if a client bypasses
-the UI.
+The browser displays UTC data in `Asia/Dhaka`; the pending-item scheduler input
+is explicitly labeled Bangladesh time and is converted back to a `Z` UTC value
+before submission. Viewer access deliberately omits payloads. The API limits
+payloads and edit operations by role even if a client bypasses the UI.
 
 ## TickerQ maintenance
 
@@ -901,6 +932,8 @@ down migration.
 | Enqueue returns duplicate | Same producer and idempotency key; response contains original item. |
 | 400 timestamp error | Send UTC ISO-8601 ending in `Z`, never an offset. |
 | 412 queue update | Reload configuration and retry with its current ETag. |
+| 409 item edit | The item was claimed or became terminal; only `PENDING` items can be edited. |
+| 412 item edit | Reload item details; another operation changed its row version. |
 | 428 after login | Temporary password must be replaced. |
 | Browser login does not persist | HTTPS is required for `__Host-` secure cookies; verify proxy forwarded headers and shared keys. |
 | Direct SQL producer denied | Principal mapping, API-client enabled/expiry, queue scope, database role, `ORIGINAL_LOGIN()`. |

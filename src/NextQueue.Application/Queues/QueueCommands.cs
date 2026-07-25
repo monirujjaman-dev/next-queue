@@ -271,6 +271,102 @@ internal sealed class EnqueueQueueItemCommandHandler(IQueueOperations operations
             cancellationToken);
 }
 
+public sealed record UpdatePendingQueueItemCommand(
+    Guid PublicId,
+    string ExpectedRowVersion,
+    string Payload,
+    string? CorrelationId,
+    short Priority,
+    DateTime AvailableAtUtc) : ICommand<bool>;
+
+public sealed class UpdatePendingQueueItemCommandValidator
+    : AbstractValidator<UpdatePendingQueueItemCommand>
+{
+    public UpdatePendingQueueItemCommandValidator()
+    {
+        RuleFor(x => x.PublicId).NotEmpty();
+        RuleFor(x => x.ExpectedRowVersion).NotEmpty();
+        RuleFor(x => x.CorrelationId).MaximumLength(100);
+        RuleFor(x => x.Priority).InclusiveBetween((short)0, (short)100);
+        RuleFor(x => x.Payload)
+            .NotEmpty()
+            .Must(IsValidJson)
+            .WithMessage("Payload must be valid JSON.")
+            .Must(payload => Encoding.UTF8.GetByteCount(payload) <= 1_048_576)
+            .WithMessage("Payload exceeds the one MB system limit.");
+        RuleFor(x => x.AvailableAtUtc)
+            .Must(value => value.Kind == DateTimeKind.Utc)
+            .WithMessage("AvailableAtUtc must be UTC.");
+    }
+
+    private static bool IsValidJson(string value)
+    {
+        try
+        {
+            using var _ = System.Text.Json.JsonDocument.Parse(value);
+            return true;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+}
+
+internal sealed class UpdatePendingQueueItemCommandHandler(
+    IQueueOperations operations,
+    ICurrentActor currentActor)
+    : IRequestHandler<UpdatePendingQueueItemCommand, bool>
+{
+    public async Task<bool> HandleAsync(
+        UpdatePendingQueueItemCommand request,
+        CancellationToken cancellationToken)
+    {
+        byte[] expectedRowVersion;
+        try
+        {
+            expectedRowVersion = Convert.FromBase64String(request.ExpectedRowVersion);
+        }
+        catch (FormatException exception)
+        {
+            throw new ArgumentException(
+                "If-Match must contain a valid row-version ETag.",
+                exception);
+        }
+        if (expectedRowVersion.Length != 8)
+            throw new ArgumentException(
+                "If-Match must contain an eight-byte SQL row-version ETag.");
+
+        var outcome = await operations.UpdatePendingAsync(
+            new PendingQueueItemUpdate(
+                request.PublicId,
+                expectedRowVersion,
+                request.Payload,
+                request.CorrelationId?.Trim(),
+                request.Priority,
+                request.AvailableAtUtc,
+                currentActor.UserId,
+                currentActor.Name,
+                currentActor.CorrelationId,
+                currentActor.TraceId,
+                currentActor.IpAddress),
+            cancellationToken);
+
+        return outcome switch
+        {
+            QueueItemUpdateOutcome.Updated => true,
+            QueueItemUpdateOutcome.NotFound => throw new KeyNotFoundException(
+                $"Queue item '{request.PublicId}' was not found."),
+            QueueItemUpdateOutcome.NotPending => throw new InvalidOperationException(
+                "Only pending queue items can be edited."),
+            QueueItemUpdateOutcome.ConcurrencyConflict =>
+                throw new ConcurrencyConflictException(
+                    "The queue item changed. Reload it and retry with the latest ETag."),
+            _ => throw new InvalidOperationException("The queue item update was not completed.")
+        };
+    }
+}
+
 internal static class QueueMapping
 {
     public static QueueDefinitionModel ToModel(this QueueDefinition queue) =>

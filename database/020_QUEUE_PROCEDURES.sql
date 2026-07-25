@@ -1,3 +1,7 @@
+SET ANSI_NULLS ON;
+GO
+SET QUOTED_IDENTIFIER ON;
+GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 GO
@@ -461,6 +465,144 @@ BEGIN
     WHERE [PUBLIC_ID] = @PUBLIC_ID
       AND [STATUS] IN (1, 2);
     SELECT CONVERT(int, @@ROWCOUNT);
+END;
+GO
+
+CREATE OR ALTER PROCEDURE [NQ].[USP_QUEUE_ITEM_UPDATE_PENDING]
+    @PUBLIC_ID uniqueidentifier,
+    @EXPECTED_ROW_VERSION binary(8),
+    @PAYLOAD nvarchar(max),
+    @ITEM_CORRELATION_ID varchar(100) = NULL,
+    @PRIORITY smallint,
+    @AVAILABLE_AT_UTC datetime2(7),
+    @USER_ID uniqueidentifier = NULL,
+    @ACTOR_NAME nvarchar(256),
+    @AUDIT_CORRELATION_ID varchar(100) = NULL,
+    @TRACE_ID varchar(64) = NULL,
+    @IP_ADDRESS varchar(64) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    IF ISJSON(@PAYLOAD) <> 1 THROW 51020, 'Payload must be valid JSON.', 1;
+    IF @PRIORITY NOT BETWEEN 0 AND 100
+        THROW 51021, 'Priority must be between 0 and 100.', 1;
+
+    SET @ITEM_CORRELATION_ID = NULLIF(LTRIM(RTRIM(@ITEM_CORRELATION_ID)), '');
+
+    DECLARE @ITEM_ID bigint;
+    DECLARE @INBOX_ID bigint;
+    DECLARE @STATUS tinyint;
+    DECLARE @PAYLOAD_LIMIT int;
+    DECLARE @CURRENT_ROW_VERSION binary(8);
+    DECLARE @OLD_PAYLOAD_HASH varchar(64);
+    DECLARE @OLD_CORRELATION_ID varchar(100);
+    DECLARE @OLD_PRIORITY smallint;
+    DECLARE @OLD_AVAILABLE_AT_UTC datetime2(7);
+    DECLARE @NEW_PAYLOAD_HASH varchar(64) =
+        CONVERT(varchar(64), HASHBYTES(
+            'SHA2_256',
+            CONVERT(varbinary(max), @PAYLOAD)), 2);
+    DECLARE @NOW datetime2(7) = SYSUTCDATETIME();
+
+    BEGIN TRANSACTION;
+
+    SELECT
+        @ITEM_ID = qi.[ID],
+        @INBOX_ID = qi.[INBOX_MESSAGE_ID],
+        @STATUS = qi.[STATUS],
+        @CURRENT_ROW_VERSION = qi.[ROW_VERSION],
+        @OLD_PAYLOAD_HASH = CONVERT(varchar(64), HASHBYTES(
+            'SHA2_256',
+            CONVERT(varbinary(max), qi.[PAYLOAD])), 2),
+        @OLD_CORRELATION_ID = qi.[CORRELATION_ID],
+        @OLD_PRIORITY = qi.[PRIORITY],
+        @OLD_AVAILABLE_AT_UTC = qi.[AVAILABLE_AT_UTC],
+        @PAYLOAD_LIMIT = q.[PAYLOAD_LIMIT_BYTES]
+    FROM [NQ].[QUEUE_ITEM] qi WITH (UPDLOCK, ROWLOCK)
+    INNER JOIN [NQ].[QUEUE_DEFINITION] q
+        ON q.[ID] = qi.[QUEUE_DEFINITION_ID]
+    WHERE qi.[PUBLIC_ID] = @PUBLIC_ID;
+
+    IF @ITEM_ID IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        SELECT CONVERT(int, 0);
+        RETURN;
+    END;
+
+    IF @STATUS <> 1
+    BEGIN
+        ROLLBACK TRANSACTION;
+        SELECT CONVERT(int, 2);
+        RETURN;
+    END;
+
+    IF @CURRENT_ROW_VERSION <> @EXPECTED_ROW_VERSION
+    BEGIN
+        ROLLBACK TRANSACTION;
+        SELECT CONVERT(int, 3);
+        RETURN;
+    END;
+
+    IF DATALENGTH(CONVERT(
+        varchar(max),
+        @PAYLOAD COLLATE Latin1_General_100_BIN2_UTF8)) > @PAYLOAD_LIMIT
+    BEGIN
+        ROLLBACK TRANSACTION;
+        THROW 51022, 'Payload exceeds the queue payload limit.', 1;
+    END;
+
+    UPDATE [NQ].[QUEUE_ITEM]
+    SET
+        [PAYLOAD] = @PAYLOAD,
+        [CORRELATION_ID] = @ITEM_CORRELATION_ID,
+        [PRIORITY] = @PRIORITY,
+        [AVAILABLE_AT_UTC] = @AVAILABLE_AT_UTC
+    WHERE [ID] = @ITEM_ID;
+
+    UPDATE [NQ].[INBOX_MESSAGE]
+    SET [PAYLOAD_HASH] = @NEW_PAYLOAD_HASH
+    WHERE [ID] = @INBOX_ID;
+
+    INSERT [AUDIT].[AUDIT_LOG]
+    (
+        [USER_ID], [ACTOR_NAME], [ACTION], [ENTITY_TYPE], [ENTITY_ID],
+        [BEFORE_JSON], [AFTER_JSON], [CORRELATION_ID], [TRACE_ID],
+        [IP_ADDRESS], [OCCURRED_AT_UTC]
+    )
+    VALUES
+    (
+        @USER_ID,
+        @ACTOR_NAME,
+        'UPDATE',
+        'QueueItem',
+        CONVERT(varchar(36), @PUBLIC_ID),
+        (
+            SELECT
+                @OLD_PAYLOAD_HASH AS [payloadHash],
+                @OLD_CORRELATION_ID AS [correlationId],
+                @OLD_PRIORITY AS [priority],
+                @OLD_AVAILABLE_AT_UTC AS [availableAtUtc]
+            FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
+        ),
+        (
+            SELECT
+                @NEW_PAYLOAD_HASH AS [payloadHash],
+                @ITEM_CORRELATION_ID AS [correlationId],
+                @PRIORITY AS [priority],
+                @AVAILABLE_AT_UTC AS [availableAtUtc]
+            FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
+        ),
+        @AUDIT_CORRELATION_ID,
+        @TRACE_ID,
+        @IP_ADDRESS,
+        @NOW
+    );
+
+    COMMIT TRANSACTION;
+    SELECT CONVERT(int, 1);
 END;
 GO
 

@@ -36,6 +36,9 @@ public interface IQueueOperations
         CancellationToken cancellationToken);
     Task<bool> FailAsync(QueueLease lease, QueueFailure failure, CancellationToken cancellationToken);
     Task<bool> RequestCancellationAsync(Guid publicId, CancellationToken cancellationToken);
+    Task<QueueItemUpdateOutcome> UpdatePendingAsync(
+        PendingQueueItemUpdate update,
+        CancellationToken cancellationToken);
     Task<Guid?> ReplayDeadLetterAsync(Guid publicId, string actor, CancellationToken cancellationToken);
     Task<int> RecoverExpiredLeasesAsync(CancellationToken cancellationToken);
     Task HeartbeatWorkerAsync(WorkerHeartbeat heartbeat, CancellationToken cancellationToken);
@@ -150,6 +153,27 @@ public sealed record QueueFailure(
     string? Detail,
     bool IsPermanent,
     DateTime FailedAtUtc);
+
+public enum QueueItemUpdateOutcome
+{
+    NotFound = 0,
+    Updated = 1,
+    NotPending = 2,
+    ConcurrencyConflict = 3
+}
+
+public sealed record PendingQueueItemUpdate(
+    Guid PublicId,
+    byte[] ExpectedRowVersion,
+    string Payload,
+    string? CorrelationId,
+    short Priority,
+    DateTime AvailableAtUtc,
+    Guid? UserId,
+    string ActorName,
+    string? AuditCorrelationId,
+    string? TraceId,
+    string? IpAddress);
 
 public sealed record WorkerHeartbeat(
     Guid WorkerInstanceId,

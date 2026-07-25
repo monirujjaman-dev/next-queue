@@ -5,9 +5,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { HubConnectionBuilder } from "@microsoft/signalr"
 import {
   Activity, AlertTriangle, Archive, Blocks, Boxes, CheckCircle2, ChevronRight,
-  CircleGauge, Clock3, Command, Cpu, FileClock, KeyRound, ListFilter, Loader2,
-  LogOut, Menu, Moon, Pause, Play, Plus, RefreshCw, Search, Server, Settings,
-  ShieldCheck, Sun, Users, Workflow, XCircle,
+  CircleGauge, Clock3, Command, Cpu, Eye, FileClock, KeyRound, ListFilter,
+  Loader2, LogOut, Menu, Moon, Pause, Pencil, Play, Plus, RefreshCw, Search,
+  Server, Settings, ShieldCheck, Sun, Users, Workflow, XCircle,
 } from "lucide-react"
 import { toast } from "sonner"
 import { useTheme } from "./components/ThemeProvider"
@@ -17,9 +17,11 @@ import {
 } from "./components/ui"
 import {
   ApiError, api, resetAntiforgeryToken, type ApiClientSummary, type CurrentUser, type Dashboard, type QueueDefinition,
-  type QueueItem, type Worker,
+  type QueueItem, type QueueItemDetail, type Worker,
 } from "./lib/api"
-import { cn, formatDate, formatNumber, statusLabel } from "./lib/utils"
+import {
+  cn, dhakaInputFromUtc, dhakaInputToUtc, formatDate, formatNumber, statusLabel,
+} from "./lib/utils"
 
 type Page =
   | "overview" | "queues" | "items" | "dead-letters" | "schedules"
@@ -371,8 +373,8 @@ function PageContent({ page, user }: { page: Page; user: CurrentUser }) {
   switch (page) {
     case "overview": return <OverviewPage />
     case "queues": return <QueuesPage user={user} />
-    case "items": return <ItemsPage />
-    case "dead-letters": return <ItemsPage deadLetters />
+    case "items": return <ItemsPage user={user} />
+    case "dead-letters": return <ItemsPage user={user} deadLetters />
     case "schedules": return <SchedulesPage />
     case "workers": return <WorkersPage />
     case "users": return <UsersPage currentUser={user} />
@@ -444,11 +446,18 @@ function OverviewPage() {
 
 function QueuesPage({ user }: { user: CurrentUser }) {
   const queryClient = useQueryClient()
+  const [detailQueueName, setDetailQueueName] = React.useState<string>()
+  const [editingQueue, setEditingQueue] = React.useState<QueueDefinition>()
   const queues = useQuery({ queryKey: ["queues"], queryFn: () => api<QueueDefinition[]>("/api/v1/queues") })
   const canAdmin = user.roles.includes("ADMIN")
+  const canOperate = canAdmin || user.roles.includes("OPERATOR")
   const pause = useMutation({
     mutationFn: ({ queue, paused }: { queue: string; paused: boolean }) => api<void>(`/api/v1/queues/${queue}/${paused ? "pause" : "resume"}`, { method: "POST", mutation: true }),
-    onSuccess: () => { toast.success("Queue state updated"); void queryClient.invalidateQueries({ queryKey: ["queues"] }) },
+    onSuccess: (_, variables) => {
+      toast.success("Queue state updated")
+      void queryClient.invalidateQueries({ queryKey: ["queues"] })
+      void queryClient.invalidateQueries({ queryKey: ["queue", variables.queue] })
+    },
     onError: (error: Error) => toast.error(error.message),
   })
 
@@ -458,7 +467,7 @@ function QueuesPage({ user }: { user: CurrentUser }) {
       <Card className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[900px] text-left text-sm">
-            <thead className="border-b bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-950"><tr><th className="px-5 py-3">Queue</th><th>Mode</th><th>Concurrency</th><th>Lease</th><th>Retries</th><th>Retention</th><th>Status</th><th className="pr-5 text-right">Action</th></tr></thead>
+            <thead className="border-b bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-950"><tr><th className="px-5 py-3">Queue</th><th>Mode</th><th>Concurrency</th><th>Lease</th><th>Retries</th><th>Retention</th><th>Status</th><th className="pr-5 text-right">Actions</th></tr></thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {queues.data?.map((queue) => (
                 <tr key={queue.name} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
@@ -469,7 +478,24 @@ function QueuesPage({ user }: { user: CurrentUser }) {
                   <td>{queue.maxAttempts} attempts</td>
                   <td>{queue.hotRetentionDays}d hot · {queue.archiveRetentionDays}d archive</td>
                   <td><Badge tone={queue.isPaused ? "warning" : queue.isEnabled ? "success" : "danger"}>{queue.isPaused ? "PAUSED" : queue.isEnabled ? "ACTIVE" : "DISABLED"}</Badge></td>
-                  <td className="pr-5 text-right"><Button size="sm" variant="secondary" disabled={pause.isPending} onClick={() => pause.mutate({ queue: queue.name, paused: !queue.isPaused })}>{queue.isPaused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}{queue.isPaused ? "Resume" : "Pause"}</Button></td>
+                  <td className="pr-5">
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" variant="ghost" onClick={() => setDetailQueueName(queue.name)}>
+                        <Eye className="size-3.5" />View
+                      </Button>
+                      {canAdmin && (
+                        <Button size="sm" variant="secondary" onClick={() => setEditingQueue(queue)}>
+                          <Pencil className="size-3.5" />Edit
+                        </Button>
+                      )}
+                      {canOperate && (
+                        <Button size="sm" variant="secondary" disabled={pause.isPending || !queue.isEnabled} onClick={() => pause.mutate({ queue: queue.name, paused: !queue.isPaused })}>
+                          {queue.isPaused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
+                          {queue.isPaused ? "Resume" : "Pause"}
+                        </Button>
+                      )}
+                    </div>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -478,7 +504,208 @@ function QueuesPage({ user }: { user: CurrentUser }) {
         {queues.isLoading && <TableLoading />}
         {queues.data?.length === 0 && <EmptyState icon={Workflow} title="Create your first named queue" copy="Each queue gets independent concurrency, lease, retry, and retention controls." />}
       </Card>
+      <QueueDetailsDialog
+        queueName={detailQueueName}
+        canEdit={canAdmin}
+        onClose={() => setDetailQueueName(undefined)}
+        onEdit={(queue) => {
+          setDetailQueueName(undefined)
+          setEditingQueue(queue)
+        }}
+      />
+      <EditQueueDialog queue={editingQueue} onClose={() => setEditingQueue(undefined)} />
     </>
+  )
+}
+
+function QueueDetailsDialog({
+  queueName,
+  canEdit,
+  onClose,
+  onEdit,
+}: {
+  queueName?: string
+  canEdit: boolean
+  onClose: () => void
+  onEdit: (queue: QueueDefinition) => void
+}) {
+  const queue = useQuery({
+    queryKey: ["queue", queueName],
+    queryFn: () => api<QueueDefinition>(`/api/v1/queues/${encodeURIComponent(queueName!)}`),
+    enabled: Boolean(queueName),
+  })
+  const data = queue.data
+
+  return (
+    <Dialog open={Boolean(queueName)} onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent className="max-w-3xl">
+        <DialogTitle>Queue details</DialogTitle>
+        <DialogDescription>Runtime policy, delivery guarantees, and retention configuration.</DialogDescription>
+        {queue.isLoading && <TableLoading />}
+        {queue.isError && <ErrorState error={queue.error} retry={queue.refetch} />}
+        {data && (
+          <>
+            <div className="mt-5 flex flex-wrap items-center gap-2">
+              <h2 className="mr-auto text-xl font-bold">{data.displayName}</h2>
+              <Badge tone={data.processingMode === "TRANSACTIONAL_SAME_DATABASE" ? "warning" : "info"}>
+                {statusLabel(data.processingMode)}
+              </Badge>
+              <Badge tone={data.isPaused ? "warning" : data.isEnabled ? "success" : "danger"}>
+                {data.isPaused ? "PAUSED" : data.isEnabled ? "ACTIVE" : "DISABLED"}
+              </Badge>
+            </div>
+            <p className="mt-1 font-mono text-xs text-slate-400">{data.name}</p>
+            <p className="mt-4 text-sm leading-6 text-slate-600 dark:text-slate-300">
+              {data.description || "No queue description has been provided."}
+            </p>
+            <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <DetailValue label="Concurrency" value={`${formatNumber(data.maxConcurrency)} workers`} />
+              <DetailValue label="Claim batch" value={`${formatNumber(data.batchSize)} items`} />
+              <DetailValue label="Lease / heartbeat" value={`${data.leaseSeconds}s / ${data.heartbeatSeconds}s`} />
+              <DetailValue label="Retry policy" value={`${data.maxAttempts} attempts · ${statusLabel(data.backoffStrategy)}`} />
+              <DetailValue label="Retry delay" value={`${data.initialRetryDelaySeconds}s – ${data.maximumRetryDelaySeconds}s`} />
+              <DetailValue label="Payload limit" value={`${formatNumber(data.payloadLimitBytes)} bytes`} />
+              <DetailValue label="Hot retention" value={`${data.hotRetentionDays} days`} />
+              <DetailValue label="Archive retention" value={`${data.archiveRetentionDays} days`} />
+              <DetailValue label="Immutable ID" value={String(data.id)} />
+            </div>
+            <div className="mt-6 flex justify-end gap-2">
+              <Button variant="secondary" onClick={onClose}>Close</Button>
+              {canEdit && <Button onClick={() => onEdit(data)}><Pencil className="size-4" />Edit configuration</Button>}
+            </div>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+const queueEditSchema = z.object({
+  displayName: z.string().min(1, "Display name is required.").max(150),
+  description: z.string().max(1000),
+  maxConcurrency: z.coerce.number().int().min(1).max(10000),
+  batchSize: z.coerce.number().int().min(1).max(1000),
+  leaseSeconds: z.coerce.number().int().min(15).max(86400),
+  heartbeatSeconds: z.coerce.number().int().min(5),
+  maxAttempts: z.coerce.number().int().min(1).max(100),
+  backoffStrategy: z.enum(["FIXED", "LINEAR", "EXPONENTIAL"]),
+  initialRetryDelaySeconds: z.coerce.number().int().min(1).max(86400),
+  maximumRetryDelaySeconds: z.coerce.number().int().min(1).max(604800),
+  payloadLimitBytes: z.coerce.number().int().min(1024).max(1048576),
+  hotRetentionDays: z.coerce.number().int().min(1).max(365),
+  archiveRetentionDays: z.coerce.number().int().min(1).max(3650),
+}).refine((value) => value.heartbeatSeconds * 3 <= value.leaseSeconds, {
+  message: "Heartbeat must be no more than one third of the lease.",
+  path: ["heartbeatSeconds"],
+}).refine((value) => value.maximumRetryDelaySeconds >= value.initialRetryDelaySeconds, {
+  message: "Maximum retry delay must be at least the initial delay.",
+  path: ["maximumRetryDelaySeconds"],
+}).refine((value) => value.archiveRetentionDays >= value.hotRetentionDays, {
+  message: "Archive retention must be at least hot retention.",
+  path: ["archiveRetentionDays"],
+})
+
+function EditQueueDialog({ queue, onClose }: { queue?: QueueDefinition; onClose: () => void }) {
+  type Values = z.infer<typeof queueEditSchema>
+  const queryClient = useQueryClient()
+  const form = useForm<Values>()
+
+  React.useEffect(() => {
+    if (!queue) return
+    form.reset({
+      displayName: queue.displayName,
+      description: queue.description ?? "",
+      maxConcurrency: queue.maxConcurrency,
+      batchSize: queue.batchSize,
+      leaseSeconds: queue.leaseSeconds,
+      heartbeatSeconds: queue.heartbeatSeconds,
+      maxAttempts: queue.maxAttempts,
+      backoffStrategy: queue.backoffStrategy,
+      initialRetryDelaySeconds: queue.initialRetryDelaySeconds,
+      maximumRetryDelaySeconds: queue.maximumRetryDelaySeconds,
+      payloadLimitBytes: queue.payloadLimitBytes,
+      hotRetentionDays: queue.hotRetentionDays,
+      archiveRetentionDays: queue.archiveRetentionDays,
+    })
+  }, [form, queue])
+
+  const update = useMutation({
+    mutationFn: (values: Values) => api<QueueDefinition>(
+      `/api/v1/queues/${encodeURIComponent(queue!.name)}`,
+      {
+        method: "PUT",
+        mutation: true,
+        headers: { "If-Match": `"${queue!.rowVersion}"` },
+        body: JSON.stringify(values),
+      },
+    ),
+    onSuccess: (result) => {
+      toast.success("Queue configuration updated")
+      queryClient.setQueryData(["queue", result.name], result)
+      void queryClient.invalidateQueries({ queryKey: ["queues"] })
+      onClose()
+    },
+    onError: (error: ApiError) => form.setError("root", { message: error.message }),
+  })
+  const submit = form.handleSubmit((values) => {
+    const result = queueEditSchema.safeParse(values)
+    if (!result.success) {
+      result.error.issues.forEach((issue) =>
+        form.setError(issue.path[0] as keyof Values, { message: issue.message }))
+      return
+    }
+    update.mutate(result.data)
+  })
+
+  return (
+    <Dialog open={Boolean(queue)} onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent className="max-w-3xl">
+        <DialogTitle>Edit queue configuration</DialogTitle>
+        <DialogDescription>
+          {queue?.name} is immutable. Configuration changes use optimistic concurrency protection.
+        </DialogDescription>
+        <form onSubmit={submit} className="mt-6 grid gap-4" noValidate>
+          <Field label="Display name" error={form.formState.errors.displayName?.message}>
+            <Input {...form.register("displayName")} />
+          </Field>
+          <Field label="Description" error={form.formState.errors.description?.message}>
+            <Textarea className="min-h-20 font-sans" {...form.register("description")} />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="Concurrency" error={form.formState.errors.maxConcurrency?.message}><Input type="number" {...form.register("maxConcurrency")} /></Field>
+            <Field label="Batch size" error={form.formState.errors.batchSize?.message}><Input type="number" {...form.register("batchSize")} /></Field>
+            <Field label="Max attempts" error={form.formState.errors.maxAttempts?.message}><Input type="number" {...form.register("maxAttempts")} /></Field>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="Lease seconds" error={form.formState.errors.leaseSeconds?.message}><Input type="number" {...form.register("leaseSeconds")} /></Field>
+            <Field label="Heartbeat seconds" error={form.formState.errors.heartbeatSeconds?.message}><Input type="number" {...form.register("heartbeatSeconds")} /></Field>
+            <Field label="Backoff strategy" error={form.formState.errors.backoffStrategy?.message}>
+              <select className={selectClassName} {...form.register("backoffStrategy")}>
+                <option value="FIXED">Fixed</option>
+                <option value="LINEAR">Linear</option>
+                <option value="EXPONENTIAL">Exponential</option>
+              </select>
+            </Field>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Initial retry delay (seconds)" error={form.formState.errors.initialRetryDelaySeconds?.message}><Input type="number" {...form.register("initialRetryDelaySeconds")} /></Field>
+            <Field label="Maximum retry delay (seconds)" error={form.formState.errors.maximumRetryDelaySeconds?.message}><Input type="number" {...form.register("maximumRetryDelaySeconds")} /></Field>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="Payload limit (bytes)" error={form.formState.errors.payloadLimitBytes?.message}><Input type="number" {...form.register("payloadLimitBytes")} /></Field>
+            <Field label="Hot retention (days)" error={form.formState.errors.hotRetentionDays?.message}><Input type="number" {...form.register("hotRetentionDays")} /></Field>
+            <Field label="Archive retention (days)" error={form.formState.errors.archiveRetentionDays?.message}><Input type="number" {...form.register("archiveRetentionDays")} /></Field>
+          </div>
+          {form.formState.errors.root && <p role="alert" className="text-sm text-rose-600">{form.formState.errors.root.message}</p>}
+          <div className="mt-2 flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
+            <Button type="submit" disabled={update.isPending}>
+              {update.isPending && <Loader2 className="size-4 animate-spin" />}Save changes
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -538,8 +765,11 @@ function CreateQueueDialog() {
   )
 }
 
-function ItemsPage({ deadLetters = false }: { deadLetters?: boolean }) {
+function ItemsPage({ user, deadLetters = false }: { user: CurrentUser; deadLetters?: boolean }) {
   const [search, setSearch] = React.useState("")
+  const [detailItemId, setDetailItemId] = React.useState<string>()
+  const [editItemId, setEditItemId] = React.useState<string>()
+  const canEdit = user.roles.includes("ADMIN") || user.roles.includes("OPERATOR")
   const url = `/api/v1/items?take=100${deadLetters ? "&status=4" : ""}${search ? `&correlationId=${encodeURIComponent(search)}` : ""}`
   const items = useQuery({ queryKey: ["items", deadLetters, search], queryFn: () => api<{ items: QueueItem[]; nextCursor?: number }>(url) })
   return (
@@ -551,14 +781,269 @@ function ItemsPage({ deadLetters = false }: { deadLetters?: boolean }) {
           <Button variant="secondary"><ListFilter className="size-4" />Filters</Button>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[900px] text-left text-sm"><thead className="border-b bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-950"><tr><th className="px-5 py-3">Item</th><th>Queue</th><th>Status</th><th>Attempts</th><th>Priority</th><th>Enqueued</th><th className="pr-5">Correlation</th></tr></thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">{items.data?.items.map((item) => <tr key={item.publicId} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30"><td className="px-5 py-4"><p className="font-medium">{item.messageType}</p><p className="font-mono text-[10px] text-slate-400">{item.publicId}</p></td><td><Badge>{item.queueName}</Badge></td><td><StatusBadge status={item.status} /></td><td>{item.attemptCount}</td><td>{item.priority}</td><td>{formatDate(item.enqueuedAtUtc)}</td><td className="max-w-48 truncate pr-5 font-mono text-xs text-slate-500">{item.correlationId ?? "—"}</td></tr>)}</tbody>
+          <table className="w-full min-w-[1050px] text-left text-sm"><thead className="border-b bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-950"><tr><th className="px-5 py-3">Item</th><th>Queue</th><th>Status</th><th>Attempts</th><th>Priority</th><th>Enqueued</th><th>Correlation</th><th className="pr-5 text-right">Actions</th></tr></thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">{items.data?.items.map((item) => (
+              <tr key={item.publicId} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
+                <td className="px-5 py-4"><p className="font-medium">{item.messageType}</p><p className="font-mono text-[10px] text-slate-400">{item.publicId}</p></td>
+                <td><Badge>{item.queueName}</Badge></td>
+                <td><StatusBadge status={item.status} /></td>
+                <td>{item.attemptCount}</td>
+                <td>{item.priority}</td>
+                <td>{formatDate(item.enqueuedAtUtc)}</td>
+                <td className="max-w-48 truncate font-mono text-xs text-slate-500">{item.correlationId ?? "—"}</td>
+                <td className="pr-5">
+                  <div className="flex justify-end gap-2">
+                    <Button size="sm" variant="ghost" onClick={() => setDetailItemId(item.publicId)}>
+                      <Eye className="size-3.5" />View
+                    </Button>
+                    {canEdit && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={item.status !== "PENDING"}
+                        title={item.status === "PENDING" ? "Edit pending item" : "Only pending items can be edited"}
+                        onClick={() => setEditItemId(item.publicId)}
+                      >
+                        <Pencil className="size-3.5" />Edit
+                      </Button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ))}</tbody>
           </table>
         </div>
         {items.isLoading && <TableLoading />}
         {items.data?.items.length === 0 && <EmptyState icon={deadLetters ? CheckCircle2 : Archive} title={deadLetters ? "No dead letters" : "No queue items found"} copy={deadLetters ? "All workloads are currently within their retry policy." : "Items will appear here after producers enqueue work."} />}
       </Card>
+      <QueueItemDetailsDialog
+        publicId={detailItemId}
+        canEdit={canEdit}
+        onClose={() => setDetailItemId(undefined)}
+        onEdit={(publicId) => {
+          setDetailItemId(undefined)
+          setEditItemId(publicId)
+        }}
+      />
+      <EditQueueItemDialog publicId={editItemId} onClose={() => setEditItemId(undefined)} />
     </>
+  )
+}
+
+function QueueItemDetailsDialog({
+  publicId,
+  canEdit,
+  onClose,
+  onEdit,
+}: {
+  publicId?: string
+  canEdit: boolean
+  onClose: () => void
+  onEdit: (publicId: string) => void
+}) {
+  const detail = useQuery({
+    queryKey: ["queue-item", publicId],
+    queryFn: () => api<QueueItemDetail>(`/api/v1/items/${publicId}`),
+    enabled: Boolean(publicId),
+  })
+  const data = detail.data
+
+  return (
+    <Dialog open={Boolean(publicId)} onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent className="max-w-4xl">
+        <DialogTitle>Queue item details</DialogTitle>
+        <DialogDescription>Immutable identity, current delivery state, payload, lease, and attempt history.</DialogDescription>
+        {detail.isLoading && <TableLoading />}
+        {detail.isError && <ErrorState error={detail.error} retry={detail.refetch} />}
+        {data && (
+          <>
+            <div className="mt-5 flex flex-wrap items-start gap-2">
+              <div className="mr-auto">
+                <h2 className="text-lg font-bold">{data.item.messageType}</h2>
+                <p className="font-mono text-[11px] text-slate-400">{data.item.publicId}</p>
+              </div>
+              <Badge>{data.item.queueName}</Badge>
+              <StatusBadge status={data.item.status} />
+            </div>
+            <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <DetailValue label="Schema version" value={String(data.schemaVersion)} />
+              <DetailValue label="Priority" value={String(data.item.priority)} />
+              <DetailValue label="Attempts" value={String(data.item.attemptCount)} />
+              <DetailValue label="Lease generation" value={String(data.leaseGeneration)} />
+              <DetailValue label="Enqueued" value={formatDate(data.item.enqueuedAtUtc)} />
+              <DetailValue label="Available" value={formatDate(data.item.availableAtUtc)} />
+              <DetailValue label="Completed" value={formatDate(data.item.completedAtUtc)} />
+              <DetailValue label="Lease expires" value={formatDate(data.leaseExpiresAtUtc)} />
+            </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <DetailValue label="Correlation ID" value={data.item.correlationId || "—"} mono />
+              <DetailValue label="Idempotency key" value={data.idempotencyKey} mono />
+              <DetailValue label="Worker instance" value={data.workerInstanceId || "—"} mono />
+              <DetailValue label="Replay source ID" value={data.replayOfQueueItemId ? String(data.replayOfQueueItemId) : "—"} mono />
+            </div>
+            {(data.lastErrorCode || data.lastErrorMessage) && (
+              <div className="mt-5 rounded-xl border border-rose-200 bg-rose-50 p-4 dark:border-rose-900 dark:bg-rose-950/40">
+                <p className="text-xs font-bold uppercase tracking-wide text-rose-700 dark:text-rose-300">{data.lastErrorCode || "Processing error"}</p>
+                <p className="mt-1 text-sm text-rose-700 dark:text-rose-200">{data.lastErrorMessage}</p>
+              </div>
+            )}
+            <section className="mt-6">
+              <h3 className="text-sm font-bold">Payload</h3>
+              {data.payload ? (
+                <pre className="mt-2 max-h-64 overflow-auto rounded-xl bg-slate-950 p-4 text-xs leading-5 text-slate-200">
+                  {formatJson(data.payload)}
+                </pre>
+              ) : (
+                <p className="mt-2 rounded-lg border border-dashed p-4 text-sm text-slate-400">
+                  Payload access is restricted for your role.
+                </p>
+              )}
+            </section>
+            <section className="mt-6">
+              <h3 className="text-sm font-bold">Attempt history</h3>
+              <div className="mt-2 divide-y rounded-xl border dark:divide-slate-800">
+                {data.attempts.map((attempt) => (
+                  <div key={attempt.attemptNumber} className="grid gap-2 p-4 text-sm sm:grid-cols-[80px_1fr_auto]">
+                    <Badge tone={attempt.errorCode ? "danger" : "neutral"}>#{attempt.attemptNumber}</Badge>
+                    <div>
+                      <p className="font-medium">{statusLabel(attempt.status)} · {attempt.worker}</p>
+                      {(attempt.errorCode || attempt.errorMessage) && <p className="mt-1 text-xs text-rose-600">{attempt.errorCode}: {attempt.errorMessage}</p>}
+                    </div>
+                    <div className="text-right text-xs text-slate-400">
+                      <p>{formatDate(attempt.startedAtUtc)}</p>
+                      <p>{attempt.durationMilliseconds == null ? "In progress" : `${formatNumber(attempt.durationMilliseconds)} ms`}</p>
+                    </div>
+                  </div>
+                ))}
+                {data.attempts.length === 0 && <EmptyCopy>No processing attempts yet.</EmptyCopy>}
+              </div>
+            </section>
+            <div className="mt-6 flex justify-end gap-2">
+              <Button variant="secondary" onClick={onClose}>Close</Button>
+              {canEdit && data.item.status === "PENDING" && data.payload && (
+                <Button onClick={() => onEdit(data.item.publicId)}><Pencil className="size-4" />Edit pending item</Button>
+              )}
+            </div>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+const queueItemEditSchema = z.object({
+  payload: z.string()
+    .min(1, "Payload is required.")
+    .refine((value) => {
+      try { JSON.parse(value); return true } catch { return false }
+    }, "Payload must be valid JSON.")
+    .refine((value) => new TextEncoder().encode(value).length <= 1_048_576, "Payload exceeds one MB."),
+  correlationId: z.string().max(100),
+  priority: z.coerce.number().int().min(0).max(100),
+  availableAtBangladesh: z.string().min(1, "Available time is required."),
+})
+
+function EditQueueItemDialog({ publicId, onClose }: { publicId?: string; onClose: () => void }) {
+  type Values = z.infer<typeof queueItemEditSchema>
+  const queryClient = useQueryClient()
+  const form = useForm<Values>()
+  const detail = useQuery({
+    queryKey: ["queue-item", publicId],
+    queryFn: () => api<QueueItemDetail>(`/api/v1/items/${publicId}`),
+    enabled: Boolean(publicId),
+  })
+
+  React.useEffect(() => {
+    if (!detail.data) return
+    form.reset({
+      payload: formatJson(detail.data.payload ?? "{}"),
+      correlationId: detail.data.item.correlationId ?? "",
+      priority: detail.data.item.priority,
+      availableAtBangladesh: dhakaInputFromUtc(detail.data.item.availableAtUtc),
+    })
+  }, [detail.data, form])
+
+  const update = useMutation({
+    mutationFn: (values: Values) => api<QueueItemDetail>(
+      `/api/v1/items/${publicId}`,
+      {
+        method: "PUT",
+        mutation: true,
+        headers: { "If-Match": `"${detail.data!.rowVersion}"` },
+        body: JSON.stringify({
+          payload: JSON.parse(values.payload),
+          correlationId: values.correlationId.trim() || null,
+          priority: values.priority,
+          availableAtUtc: dhakaInputToUtc(values.availableAtBangladesh),
+        }),
+      },
+    ),
+    onSuccess: (result) => {
+      toast.success("Pending queue item updated")
+      queryClient.setQueryData(["queue-item", result.item.publicId], result)
+      void queryClient.invalidateQueries({ queryKey: ["items"] })
+      onClose()
+    },
+    onError: (error: ApiError) => form.setError("root", { message: error.message }),
+  })
+  const submit = form.handleSubmit((values) => {
+    const result = queueItemEditSchema.safeParse(values)
+    if (!result.success) {
+      result.error.issues.forEach((issue) =>
+        form.setError(issue.path[0] as keyof Values, { message: issue.message }))
+      return
+    }
+    try {
+      dhakaInputToUtc(result.data.availableAtBangladesh)
+    } catch (error) {
+      form.setError("availableAtBangladesh", { message: (error as Error).message })
+      return
+    }
+    update.mutate(result.data)
+  })
+
+  return (
+    <Dialog open={Boolean(publicId)} onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent className="max-w-3xl">
+        <DialogTitle>Edit pending queue item</DialogTitle>
+        <DialogDescription>
+          Payload, scheduling, correlation, and priority can change only before a worker claims the item.
+          Queue, message type, schema, and idempotency identity remain immutable.
+        </DialogDescription>
+        {detail.isLoading && <TableLoading />}
+        {detail.isError && <ErrorState error={detail.error} retry={detail.refetch} />}
+        {detail.data && detail.data.item.status !== "PENDING" && (
+          <div className="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            This item is now {statusLabel(detail.data.item.status).toLowerCase()} and can no longer be edited.
+          </div>
+        )}
+        {detail.data?.item.status === "PENDING" && (
+          <form onSubmit={submit} className="mt-6 grid gap-4" noValidate>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Priority (0–100)" error={form.formState.errors.priority?.message}>
+                <Input type="number" {...form.register("priority")} />
+              </Field>
+              <Field label="Available at (Bangladesh time)" error={form.formState.errors.availableAtBangladesh?.message}>
+                <Input type="datetime-local" step="1" {...form.register("availableAtBangladesh")} />
+              </Field>
+            </div>
+            <Field label="Correlation ID" error={form.formState.errors.correlationId?.message}>
+              <Input {...form.register("correlationId")} />
+            </Field>
+            <Field label="JSON payload" error={form.formState.errors.payload?.message}>
+              <Textarea className="min-h-72" spellCheck={false} {...form.register("payload")} />
+            </Field>
+            {form.formState.errors.root && <p role="alert" className="text-sm text-rose-600">{form.formState.errors.root.message}</p>}
+            <div className="mt-2 flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
+              <Button type="submit" disabled={update.isPending}>
+                {update.isPending && <Loader2 className="size-4 animate-spin" />}Save pending item
+              </Button>
+            </div>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -735,6 +1220,25 @@ function TableLoading() {
 
 function ErrorState({ error, retry }: { error: Error; retry: () => unknown }) {
   return <Card className="grid min-h-72 place-items-center p-8 text-center"><div><AlertTriangle className="mx-auto size-8 text-rose-500" /><h2 className="mt-3 font-bold">Unable to load this view</h2><p className="mt-1 text-sm text-slate-400">{error.message}</p><Button className="mt-4" variant="secondary" onClick={retry}><RefreshCw className="size-4" />Try again</Button></div></Card>
+}
+
+const selectClassName = "h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-950 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+
+function DetailValue({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <div className="min-w-0 rounded-xl bg-slate-50 p-3 dark:bg-slate-950">
+      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{label}</p>
+      <p className={cn("mt-1 break-words text-sm font-medium", mono && "font-mono text-xs")}>{value}</p>
+    </div>
+  )
+}
+
+function formatJson(value: string) {
+  try {
+    return JSON.stringify(JSON.parse(value), null, 2)
+  } catch {
+    return value
+  }
 }
 
 function EmptyState({ icon: Icon, title, copy }: { icon: React.ElementType; title: string; copy: string }) {
