@@ -8,7 +8,7 @@ import {
   Activity, AlertTriangle, Archive, Blocks, Boxes, CheckCircle2, ChevronRight,
   CircleGauge, Clock3, Command, Cpu, Eye, FileClock, KeyRound, ListFilter,
   Loader2, LogOut, Menu, Moon, Pause, Pencil, Play, Plus, RefreshCw, Search,
-  Server, Settings, ShieldCheck, Sun, Users, Workflow, XCircle,
+  RotateCcw, Server, Settings, ShieldCheck, Sun, Users, Workflow, XCircle,
 } from "lucide-react"
 import { toast } from "sonner"
 import { useTheme } from "./components/ThemeProvider"
@@ -20,8 +20,8 @@ import {
   ApiError, api, queryRequestOptions, resetAntiforgeryToken,
   type ApiClientSummary, type AuditEntry, type AuditLogDetail, type CurrentUser,
   type Dashboard, type DashboardTotals, type QueueDefinition, type QueueHealth,
-  type QueueItem, type QueueItemDetail, type ThroughputPoint, type Worker,
-  type WorkerHealth,
+  type QueueItem, type QueueItemDetail, type ReplayQueueItemResult,
+  type ThroughputPoint, type Worker, type WorkerHealth,
 } from "./lib/api"
 import {
   cn, dhakaInputFromUtc, dhakaInputToUtc, formatDate, formatNumber, statusLabel,
@@ -995,6 +995,7 @@ function ItemsPage({ user, deadLetters = false }: { user: CurrentUser; deadLette
   const debouncedSearch = useDebouncedValue(search, 300)
   const [detailItemId, setDetailItemId] = React.useState<string>()
   const [editItemId, setEditItemId] = React.useState<string>()
+  const [requeueItem, setRequeueItem] = React.useState<QueueItem>()
   const canEdit = user.roles.includes("ADMIN") || user.roles.includes("OPERATOR")
   const url = `/api/v1/items?take=100${deadLetters ? "&status=4" : ""}${debouncedSearch ? `&correlationId=${encodeURIComponent(debouncedSearch)}` : ""}`
   const items = useQuery({
@@ -1028,6 +1029,7 @@ function ItemsPage({ user, deadLetters = false }: { user: CurrentUser; deadLette
               canEdit={canEdit}
               onView={showDetails}
               onEdit={showEditor}
+              onRequeue={setRequeueItem}
             />
           </table>
         </div>
@@ -1042,8 +1044,17 @@ function ItemsPage({ user, deadLetters = false }: { user: CurrentUser; deadLette
           setDetailItemId(undefined)
           setEditItemId(publicId)
         }}
+        onRequeue={(item) => {
+          setDetailItemId(undefined)
+          setRequeueItem(item)
+        }}
       />
       <EditQueueItemDialog publicId={editItemId} onClose={() => setEditItemId(undefined)} />
+      <RequeueDeadLetterDialog
+        item={requeueItem}
+        onClose={() => setRequeueItem(undefined)}
+        onRequeued={setDetailItemId}
+      />
     </>
   )
 }
@@ -1053,11 +1064,13 @@ const QueueItemRows = React.memo(function QueueItemRows({
   canEdit,
   onView,
   onEdit,
+  onRequeue,
 }: {
   items: QueueItem[]
   canEdit: boolean
   onView: (publicId: string) => void
   onEdit: (publicId: string) => void
+  onRequeue: (item: QueueItem) => void
 }) {
   return (
     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1075,6 +1088,15 @@ const QueueItemRows = React.memo(function QueueItemRows({
               <Button size="sm" variant="ghost" onClick={() => onView(item.publicId)}>
                 <Eye className="size-3.5" />View
               </Button>
+              {canEdit && item.status === "DEAD_LETTERED" && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => onRequeue(item)}
+                >
+                  <RotateCcw className="size-3.5" />Requeue
+                </Button>
+              )}
               {canEdit && (
                 <Button
                   size="sm"
@@ -1094,16 +1116,111 @@ const QueueItemRows = React.memo(function QueueItemRows({
   )
 })
 
+function RequeueDeadLetterDialog({
+  item,
+  onClose,
+  onRequeued,
+}: {
+  item?: QueueItem
+  onClose: () => void
+  onRequeued: (publicId: string) => void
+}) {
+  const queryClient = useQueryClient()
+  const replay = useMutation({
+    mutationFn: () => api<ReplayQueueItemResult>(
+      `/api/v1/items/${item!.publicId}/replay`,
+      { method: "POST", mutation: true },
+    ),
+    onSuccess: (result) => {
+      toast.success("Dead letter requeued", {
+        description: `New pending item ${result.queueItemId} was created.`,
+        action: {
+          label: "View new item",
+          onClick: () => onRequeued(result.queueItemId),
+        },
+      })
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["items"] }),
+        queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
+      ])
+      closeDialog()
+    },
+  })
+
+  function closeDialog() {
+    replay.reset()
+    onClose()
+  }
+
+  return (
+    <Dialog
+      open={Boolean(item)}
+      onOpenChange={(open) => {
+        if (!open && !replay.isPending) closeDialog()
+      }}
+    >
+      <DialogContent>
+        <DialogTitle>Requeue dead-letter item?</DialogTitle>
+        <DialogDescription>
+          Retry this message only after correcting the permanent or exhausted failure cause.
+        </DialogDescription>
+        {item && (
+          <>
+            <div className="mt-5 flex flex-wrap items-start gap-2 rounded-xl bg-slate-50 p-4 dark:bg-slate-950">
+              <div className="mr-auto min-w-0">
+                <p className="font-semibold">{item.messageType}</p>
+                <p className="mt-1 break-all font-mono text-[11px] text-slate-400">
+                  {item.publicId}
+                </p>
+              </div>
+              <Badge>{item.queueName}</Badge>
+              <StatusBadge status={item.status} />
+            </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <DetailValue label="Previous attempts" value={String(item.attemptCount)} />
+              <DetailValue label="Original enqueue time" value={formatDate(item.enqueuedAtUtc)} />
+              <DetailValue label="Priority" value={String(item.priority)} />
+              <DetailValue label="Correlation ID" value={item.correlationId || "—"} mono />
+            </div>
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+              The original dead letter remains immutable. Next Queue will create a new pending
+              item with a new ID, reset its attempt count, and link it back to this record.
+            </div>
+            {replay.isError && (
+              <p role="alert" className="mt-4 text-sm font-medium text-rose-600">
+                {replay.error.message}
+              </p>
+            )}
+            <div className="mt-6 flex justify-end gap-2">
+              <Button variant="secondary" disabled={replay.isPending} onClick={closeDialog}>
+                Cancel
+              </Button>
+              <Button disabled={replay.isPending} onClick={() => replay.mutate()}>
+                {replay.isPending
+                  ? <Loader2 className="size-4 animate-spin" />
+                  : <RotateCcw className="size-4" />}
+                Requeue for retry
+              </Button>
+            </div>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 function QueueItemDetailsDialog({
   publicId,
   canEdit,
   onClose,
   onEdit,
+  onRequeue,
 }: {
   publicId?: string
   canEdit: boolean
   onClose: () => void
   onEdit: (publicId: string) => void
+  onRequeue: (item: QueueItem) => void
 }) {
   const detail = useQuery({
     queryKey: ["queue-item", publicId],
@@ -1187,6 +1304,11 @@ function QueueItemDetailsDialog({
             </section>
             <div className="mt-6 flex justify-end gap-2">
               <Button variant="secondary" onClick={onClose}>Close</Button>
+              {canEdit && data.item.status === "DEAD_LETTERED" && (
+                <Button onClick={() => onRequeue(data.item)}>
+                  <RotateCcw className="size-4" />Requeue / Retry
+                </Button>
+              )}
               {canEdit && data.item.status === "PENDING" && data.payload && (
                 <Button onClick={() => onEdit(data.item.publicId)}><Pencil className="size-4" />Edit pending item</Button>
               )}

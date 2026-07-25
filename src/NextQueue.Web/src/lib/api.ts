@@ -195,6 +195,10 @@ export type QueueItemDetail = {
   attempts: QueueItemAttempt[]
 }
 
+export type ReplayQueueItemResult = {
+  queueItemId: string
+}
+
 export type Worker = {
   id: string
   name: string

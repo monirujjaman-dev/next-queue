@@ -197,6 +197,15 @@ The result is capped at `MaximumRetryDelaySeconds` and SQL adds ±10% jitter.
 `PermanentQueueException` bypasses remaining attempts. Attempts are numbered
 when claimed, not when enqueued.
 
+`ADMIN` and `OPERATOR` users can select **Requeue** from a dead-letter row or
+**Requeue / Retry** from its detail dialog after correcting the failure cause.
+`POST /api/v1/items/{publicId}/replay` never mutates the dead letter: it creates
+a new immediately available `PENDING` item with a new public ID and inbox
+identity, resets the attempt count, and links `REPLAY_OF_QUEUE_ITEM_ID` to the
+immutable original. The confirmation dialog prevents duplicate submissions,
+shows failures without closing, and refreshes item and dashboard data after a
+successful replay.
+
 ### Transactional mode
 
 `ITransactionalQueueMessageHandler<T>` receives the same open `DbConnection`

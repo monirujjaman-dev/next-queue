@@ -95,6 +95,17 @@ public sealed class SecurityBoundaryTests : IClassFixture<NextQueueApiFactory>
     }
 
     [Fact]
+    public async Task DeadLetterReplay_RejectsAnonymousCallers()
+    {
+        var response = await _client.PostAsync(
+            $"/api/v1/items/{Guid.NewGuid()}/replay",
+            content: null);
+
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Null(response.Headers.Location);
+    }
+
+    [Fact]
     public async Task ProductionAssets_AreCompressedAndImmutable()
     {
         var indexResponse = await _client.GetAsync("/");
