@@ -34,7 +34,8 @@ internal sealed class ApiClientService(NextQueueDbContext dbContext) : IApiClien
                     scope.QueueDefinitionId,
                     $"QUEUE:{scope.QueueDefinitionId}"))
                 .OrderBy(name => name)
-                .ToArray())).ToArray();
+                .ToArray(),
+            Convert.ToBase64String(client.RowVersion))).ToArray();
     }
 
     public async Task<ApiClientCredential> CreateAsync(
@@ -93,6 +94,59 @@ internal sealed class ApiClientService(NextQueueDbContext dbContext) : IApiClien
             replacement.ExpiresAtUtc);
     }
 
+    public async Task<ApiClientSummary?> UpdateQueueScopesAsync(
+        Guid clientId,
+        IReadOnlyCollection<string> queueNames,
+        string expectedRowVersion,
+        CancellationToken cancellationToken)
+    {
+        ValidateQueueNames(queueNames);
+        var rowVersion = ParseRowVersion(expectedRowVersion);
+        var normalizedQueueNames = queueNames
+            .Select(QueueDefinition.NormalizeName)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var queues = await dbContext.QueueDefinitions
+            .AsNoTracking()
+            .Where(queue => normalizedQueueNames.Contains(queue.Name))
+            .ToListAsync(cancellationToken);
+        if (queues.Count != normalizedQueueNames.Length)
+            throw new InvalidOperationException("One or more queue names do not exist.");
+
+        var client = await dbContext.ApiClients
+            .Include(x => x.QueueScopes)
+            .SingleOrDefaultAsync(x => x.Id == clientId, cancellationToken);
+        if (client is null) return null;
+
+        dbContext.Entry(client)
+            .Property(x => x.RowVersion)
+            .OriginalValue = rowVersion;
+        client.ReplaceQueueScopes(
+            queues.Select(queue => queue.Id),
+            DateTime.UtcNow);
+
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new ConcurrencyConflictException(
+                "The API client permissions changed after they were loaded. Refresh and try again.");
+        }
+
+        return new ApiClientSummary(
+            client.Id,
+            client.Name,
+            client.KeyPrefix,
+            client.IsEnabled,
+            client.ExpiresAtUtc,
+            client.LastUsedAtUtc,
+            client.CreatedAtUtc,
+            normalizedQueueNames.OrderBy(name => name).ToArray(),
+            Convert.ToBase64String(client.RowVersion));
+    }
+
     public async Task<bool> DisableAsync(
         Guid clientId,
         CancellationToken cancellationToken)
@@ -113,11 +167,12 @@ internal sealed class ApiClientService(NextQueueDbContext dbContext) : IApiClien
         CancellationToken cancellationToken)
     {
         var segments = apiKey.Split('_', 3);
-        if (segments.Length != 3 || segments[0] != "nq") return null;
+        if (segments is not ["nq", _, _]) return null;
 
         var prefix = segments[1];
         var normalizedQueue = QueueDefinition.NormalizeName(queueName);
         var client = await dbContext.ApiClients
+            .AsNoTracking()
             .Include(x => x.QueueScopes)
             .SingleOrDefaultAsync(x => x.KeyPrefix == prefix, cancellationToken);
 
@@ -132,12 +187,17 @@ internal sealed class ApiClientService(NextQueueDbContext dbContext) : IApiClien
         var queue = await dbContext.QueueDefinitions
             .AsNoTracking()
             .SingleOrDefaultAsync(x => x.Name == normalizedQueue, cancellationToken);
+        
         if (queue is null) return null;
         var scope = client.QueueScopes.SingleOrDefault(x => x.QueueDefinitionId == queue.Id);
         if (scope is null || requiresEnqueue && !scope.CanEnqueue) return null;
 
         client.MarkUsed(DateTime.UtcNow);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        await dbContext
+            .ApiClients
+            .Where(x => x.Id == client.Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.LastUsedAtUtc, DateTime.UtcNow), cancellationToken);
+
         return new ApiClientPrincipal(client.Id, client.Name);
     }
 
@@ -169,11 +229,39 @@ internal sealed class ApiClientService(NextQueueDbContext dbContext) : IApiClien
     {
         if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 150)
             throw new ArgumentException("API client name is required and cannot exceed 150 characters.");
-        if (queueNames is null || queueNames.Count is < 1 or > 100)
-            throw new ArgumentException("Select between one and 100 queues.");
+        ValidateQueueNames(queueNames);
         if (expiresAtUtc.HasValue &&
             (expiresAtUtc.Value.Kind != DateTimeKind.Utc ||
              expiresAtUtc.Value <= DateTime.UtcNow))
             throw new ArgumentException("API client expiry must be a future UTC timestamp.");
+    }
+
+    private static void ValidateQueueNames(IReadOnlyCollection<string> queueNames)
+    {
+        if (queueNames is null || queueNames.Count is < 1 or > 100)
+            throw new ArgumentException("Select between one and 100 queues.");
+        if (queueNames.Any(string.IsNullOrWhiteSpace))
+            throw new ArgumentException("Queue names cannot be empty.");
+    }
+
+    private static byte[] ParseRowVersion(string expectedRowVersion)
+    {
+        byte[] rowVersion;
+        try
+        {
+            rowVersion = Convert.FromBase64String(expectedRowVersion);
+        }
+        catch (FormatException)
+        {
+            throw new ArgumentException(
+                "If-Match must contain a valid row-version ETag.",
+                nameof(expectedRowVersion));
+        }
+
+        if (rowVersion.Length != 8)
+            throw new ArgumentException(
+                "If-Match must contain an eight-byte SQL row-version ETag.",
+                nameof(expectedRowVersion));
+        return rowVersion;
     }
 }

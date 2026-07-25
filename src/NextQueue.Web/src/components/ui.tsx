@@ -2,7 +2,7 @@ import * as React from "react"
 import * as DialogPrimitive from "@radix-ui/react-dialog"
 import { Slot } from "@radix-ui/react-slot"
 import { cva, type VariantProps } from "class-variance-authority"
-import { X } from "lucide-react"
+import { LoaderCircle, X } from "lucide-react"
 import { cn } from "../lib/utils"
 
 const buttonVariants = cva(
@@ -57,6 +57,27 @@ export function Badge({ className, tone = "neutral", ...props }: React.HTMLAttri
     info: "bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300",
   }
   return <span className={cn("inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-bold tracking-wide", tones[tone], className)} {...props} />
+}
+
+export function Spinner({
+  label = "Loading",
+  showLabel = false,
+  className,
+}: {
+  label?: string
+  showLabel?: boolean
+  className?: string
+}) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={cn("inline-flex items-center justify-center gap-2 text-sm text-slate-400", className)}
+    >
+      <LoaderCircle className="size-5 animate-spin text-indigo-500" />
+      <span className={showLabel ? undefined : "sr-only"}>{label}</span>
+    </div>
+  )
 }
 
 export const Dialog = DialogPrimitive.Root

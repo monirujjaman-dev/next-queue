@@ -8,36 +8,52 @@ namespace NextQueue.Infrastructure.Persistence;
 internal sealed class DapperQueueReadService(SqlConnectionFactory connectionFactory)
     : IQueueReadService
 {
+    private const string DashboardTotalsSql = """
+        SELECT
+            COALESCE(CONVERT(bigint, SUM(CASE WHEN STATUS = 1 THEN 1 ELSE 0 END)), 0) AS Pending,
+            COALESCE(CONVERT(bigint, SUM(CASE WHEN STATUS = 2 THEN 1 ELSE 0 END)), 0) AS Processing,
+            COALESCE(CONVERT(bigint, SUM(CASE WHEN STATUS = 3 AND COMPLETED_AT_UTC >= DATEADD(HOUR, -24, SYSUTCDATETIME()) THEN 1 ELSE 0 END)), 0) AS SucceededLast24Hours,
+            COALESCE(CONVERT(bigint, SUM(CASE WHEN STATUS = 4 AND COMPLETED_AT_UTC >= DATEADD(HOUR, -24, SYSUTCDATETIME()) THEN 1 ELSE 0 END)), 0) AS FailedLast24Hours,
+            COALESCE(CONVERT(bigint, SUM(CASE WHEN STATUS = 4 THEN 1 ELSE 0 END)), 0) AS DeadLettered
+        FROM NQ.QUEUE_ITEM;
+        """;
+
+    private const string WorkerHealthSql = """
+        SELECT
+            COALESCE(SUM(CASE WHEN LAST_HEARTBEAT_AT_UTC >= DATEADD(SECOND, -30, SYSUTCDATETIME()) THEN 1 ELSE 0 END), 0) AS HealthyWorkers,
+            COALESCE(SUM(CASE WHEN LAST_HEARTBEAT_AT_UTC < DATEADD(SECOND, -30, SYSUTCDATETIME()) AND STOPPED_AT_UTC IS NULL THEN 1 ELSE 0 END), 0) AS StaleWorkers
+        FROM NQ.WORKER_INSTANCE;
+        """;
+
+    private const string QueueHealthSql = """
+        SELECT
+            QueueName AS Name, IsPaused, Pending, Processing, DeadLettered,
+            SuccessRate, AverageDurationMilliseconds
+        FROM NQ.VW_QUEUE_HEALTH
+        ORDER BY QueueName;
+        """;
+
+    private const string ThroughputSql = """
+        SELECT
+            BucketStartUtc,
+            CONVERT(bigint, SUM(Enqueued)) AS Enqueued,
+            CONVERT(bigint, SUM(Succeeded)) AS Succeeded,
+            CONVERT(bigint, SUM(Failed)) AS Failed
+        FROM NQ.VW_QUEUE_THROUGHPUT
+        WHERE BucketStartUtc >= DATEADD(HOUR, -12, SYSUTCDATETIME())
+        GROUP BY BucketStartUtc
+        ORDER BY BucketStartUtc;
+        """;
+
     public async Task<DashboardSummary> GetDashboardAsync(CancellationToken cancellationToken)
     {
-        const string sql = """
-            SELECT
-                SUM(CASE WHEN STATUS = 1 THEN 1 ELSE 0 END) AS Pending,
-                SUM(CASE WHEN STATUS = 2 THEN 1 ELSE 0 END) AS Processing,
-                SUM(CASE WHEN STATUS = 3 AND COMPLETED_AT_UTC >= DATEADD(HOUR, -24, SYSUTCDATETIME()) THEN 1 ELSE 0 END) AS SucceededLast24Hours,
-                SUM(CASE WHEN STATUS = 4 AND COMPLETED_AT_UTC >= DATEADD(HOUR, -24, SYSUTCDATETIME()) THEN 1 ELSE 0 END) AS FailedLast24Hours,
-                SUM(CASE WHEN STATUS = 4 THEN 1 ELSE 0 END) AS DeadLettered
-            FROM NQ.QUEUE_ITEM;
-
-            SELECT
-                SUM(CASE WHEN LAST_HEARTBEAT_AT_UTC >= DATEADD(SECOND, -30, SYSUTCDATETIME()) THEN 1 ELSE 0 END) AS HealthyWorkers,
-                SUM(CASE WHEN LAST_HEARTBEAT_AT_UTC < DATEADD(SECOND, -30, SYSUTCDATETIME()) AND STOPPED_AT_UTC IS NULL THEN 1 ELSE 0 END) AS StaleWorkers
-            FROM NQ.WORKER_INSTANCE;
-
-            SELECT QueueName, IsPaused, Pending, Processing, DeadLettered, SuccessRate, AverageDurationMilliseconds
-            FROM NQ.VW_QUEUE_HEALTH ORDER BY QueueName;
-
-            SELECT BucketStartUtc, SUM(Enqueued) AS Enqueued, SUM(Succeeded) AS Succeeded, SUM(Failed) AS Failed
-            FROM NQ.VW_QUEUE_THROUGHPUT
-            WHERE BucketStartUtc >= DATEADD(HOUR, -12, SYSUTCDATETIME())
-            GROUP BY BucketStartUtc ORDER BY BucketStartUtc;
-            """;
-
         await using var connection = connectionFactory.Create();
-        var command = new CommandDefinition(sql, cancellationToken: cancellationToken);
+        var command = new CommandDefinition(
+            DashboardTotalsSql + WorkerHealthSql + QueueHealthSql + ThroughputSql,
+            cancellationToken: cancellationToken);
         using var grid = await connection.QueryMultipleAsync(command);
-        var totals = await grid.ReadSingleAsync<DashboardTotalsRow>();
-        var workers = await grid.ReadSingleAsync<WorkerTotalsRow>();
+        var totals = await grid.ReadSingleAsync<DashboardTotals>();
+        var workers = await grid.ReadSingleAsync<WorkerHealth>();
         var queues = (await grid.ReadAsync<QueueHealth>()).ToList();
         var throughput = (await grid.ReadAsync<ThroughputPoint>()).ToList();
 
@@ -51,6 +67,46 @@ internal sealed class DapperQueueReadService(SqlConnectionFactory connectionFact
             workers.StaleWorkers,
             queues,
             throughput);
+    }
+
+    public async Task<DashboardTotals> GetDashboardTotalsAsync(
+        CancellationToken cancellationToken)
+    {
+        await using var connection = connectionFactory.Create();
+        return await connection.QuerySingleAsync<DashboardTotals>(
+            new CommandDefinition(
+                DashboardTotalsSql,
+                cancellationToken: cancellationToken));
+    }
+
+    public async Task<WorkerHealth> GetWorkerHealthAsync(
+        CancellationToken cancellationToken)
+    {
+        await using var connection = connectionFactory.Create();
+        return await connection.QuerySingleAsync<WorkerHealth>(
+            new CommandDefinition(
+                WorkerHealthSql,
+                cancellationToken: cancellationToken));
+    }
+
+    public async Task<IReadOnlyList<QueueHealth>> GetQueueHealthAsync(
+        CancellationToken cancellationToken)
+    {
+        await using var connection = connectionFactory.Create();
+        return (await connection.QueryAsync<QueueHealth>(
+            new CommandDefinition(
+                QueueHealthSql,
+                cancellationToken: cancellationToken))).ToList();
+    }
+
+    public async Task<IReadOnlyList<ThroughputPoint>> GetThroughputAsync(
+        CancellationToken cancellationToken)
+    {
+        await using var connection = connectionFactory.Create();
+        return (await connection.QueryAsync<ThroughputPoint>(
+            new CommandDefinition(
+                ThroughputSql,
+                cancellationToken: cancellationToken))).ToList();
     }
 
     public async Task<PagedResult<QueueItemSummary>> SearchItemsAsync(
@@ -210,6 +266,26 @@ internal sealed class DapperQueueReadService(SqlConnectionFactory connectionFact
             cancellationToken: cancellationToken))).ToList();
     }
 
+    public async Task<AuditLogDetail?> GetAuditLogDetailAsync(
+        long id,
+        CancellationToken cancellationToken)
+    {
+        const string sql = """
+            SELECT ID AS Id, USER_ID AS UserId, ACTOR_NAME AS ActorName, ACTION AS Action,
+                ENTITY_TYPE AS EntityType, ENTITY_ID AS EntityId, BEFORE_JSON AS BeforeJson,
+                AFTER_JSON AS AfterJson, CORRELATION_ID AS CorrelationId, TRACE_ID AS TraceId,
+                IP_ADDRESS AS IpAddress, OCCURRED_AT_UTC AS OccurredAtUtc
+            FROM AUDIT.AUDIT_LOG
+            WHERE ID = @ID;
+            """;
+        await using var connection = connectionFactory.Create();
+        return await connection.QuerySingleOrDefaultAsync<AuditLogDetail>(
+            new CommandDefinition(
+                sql,
+                new { ID = id },
+                cancellationToken: cancellationToken));
+    }
+
     public async Task<IReadOnlyList<UserEventEntry>> GetUserEventsAsync(
         int take,
         long? beforeId,
@@ -227,21 +303,6 @@ internal sealed class DapperQueueReadService(SqlConnectionFactory connectionFact
             sql,
             new { TAKE = Math.Clamp(take, 1, 200), BEFORE_ID = beforeId },
             cancellationToken: cancellationToken))).ToList();
-    }
-
-    private sealed class DashboardTotalsRow
-    {
-        public long Pending { get; init; }
-        public long Processing { get; init; }
-        public long SucceededLast24Hours { get; init; }
-        public long FailedLast24Hours { get; init; }
-        public long DeadLettered { get; init; }
-    }
-
-    private sealed class WorkerTotalsRow
-    {
-        public int HealthyWorkers { get; init; }
-        public int StaleWorkers { get; init; }
     }
 
     private sealed class QueueItemDetailRow

@@ -71,7 +71,7 @@ processes, so web traffic and processing capacity scale independently.
 - TickerQ 10 with its EF Core SQL operational store
 - FluentValidation, Scrutor, Serilog, TimeZoneConverter
 - React 19, TypeScript, Vite, Tailwind CSS, shadcn-style Radix primitives
-- TanStack Query/Table, React Hook Form, Zod, SignalR, Recharts
+- TanStack Query/Table, React Hook Form, Zod, SignalR, native SVG charts
 - OpenTelemetry tracing, health checks, Docker, Kubernetes, IIS, Windows Service
 
 All TickerQ packages are pinned to the same `10.4.0` line. .NET 10 is an LTS
@@ -355,6 +355,17 @@ Environment variables use ASP.NET Core double-underscore nesting.
 | `BootstrapAdmin:DisplayName` | Next Queue Administrator | Initial display name. |
 | `DataProtection:PersistKeysToDatabase` | `true` | Shares secure-cookie keys across API replicas. |
 | `OperationsBroadcast:Enabled` | `true` | Publishes aggregated SignalR dashboard updates. |
+| `Caching:Hybrid:Enabled` | `true` | Enables the HybridCache read-repository decorator. |
+| `Caching:Hybrid:ExpirationSeconds` | `300` | Absolute repository-entry lifetime and optional L2 lifetime. |
+| `Caching:Hybrid:LocalExpirationSeconds` | `30` | Per-process L1 lifetime; must not exceed the absolute lifetime. |
+| `Caching:Hybrid:MaximumPayloadBytes` | `1048576` | Rejects oversized HybridCache values. |
+| `Caching:Hybrid:MaximumKeyLength` | `512` | Rejects malformed or unexpectedly large cache keys. |
+| `Caching:Output:DashboardSeconds` | `2` | Dashboard response-cache lifetime. |
+| `Caching:Output:QueueDefinitionsSeconds` | `30` | Queue list/detail response-cache lifetime. |
+| `Caching:Output:OperationalSeconds` | `3` | Worker and time-zone response-cache lifetime. |
+| `Caching:Output:ReferenceSeconds` | `300` | Static schedule response-cache lifetime. |
+| `Caching:Output:SizeLimitBytes` | `67108864` | Per-API-replica output-cache memory budget. |
+| `Caching:Output:MaximumBodySizeBytes` | `1048576` | Maximum response body eligible for output caching. |
 | `DefaultTimeZone` | Bangladesh Standard Time | Display/input boundary zone. |
 | `Worker:InstanceName` | worker | Human-readable worker identity. |
 | `Worker:MaxConcurrency` | `0` | Zero uses logical processor count. |
@@ -416,9 +427,15 @@ Important routes:
 | Session | `auth/antiforgery`, `login`, `logout`, `me`, `change-password` |
 | Queues | list, detail, create, `PUT`, soft-disable, enable, pause, resume |
 | Items | enqueue, search, detail/attempts, pending-item `PUT`, cancel, replay |
-| Operations | dashboard, workers, schedules, system time zone, SignalR hub |
-| Security | users, API clients, audit logs, user events |
+| Operations | combined dashboard, dashboard totals/worker/queue/throughput panels, workers, schedules, system time zone, SignalR hub |
+| Security | users, API clients, audit-log list/detail, user events |
 | Health | `/health/live`, `/health/ready` |
+
+The React overview uses `GET /api/v1/dashboard/totals`,
+`GET /api/v1/dashboard/workers`, `GET /api/v1/dashboard/queues`, and
+`GET /api/v1/dashboard/throughput` concurrently. `GET /api/v1/dashboard`
+returns the combined representation and is retained for operational broadcast
+and compatibility. All dashboard routes require cookie authentication.
 
 ### Enqueue with an API key
 
@@ -626,6 +643,11 @@ API keys contain 256 bits of random secret material. Only a SHA-256 hash and a
 lookup prefix are stored. Show/copy the credential once, store it in a secret
 manager, create a replacement with overlapping validity, update producers,
 verify use, then disable the old client. Never transmit keys in query strings.
+Administrators can change an active client's allowed queues without rotating
+its credential. The UI sends an optimistic `If-Match` row-version to
+`PUT /api/v1/admin/api-clients/{clientId}/queue-scopes`; permission changes take
+effect immediately and are written to both the immutable audit trail and user
+event history.
 
 ## Audit and logging
 
@@ -656,13 +678,17 @@ The accessible responsive UI includes login, mandatory password replacement,
 overview, named queues, queue creation, details, editing and pause/resume, item
 explorer with payload/attempt details and guarded pending-item editing, dead
 letters, TickerQ schedules, worker fleet, users, API clients, audit logs, user
-events, and system settings.
+events, and system settings. Audit rows provide a dedicated detail dialog with
+actor/user identity, entity identity, correlation and trace identifiers, IP
+address, UTC occurrence time, and formatted before/after values. Detail access
+uses `GET /api/v1/admin/audit-logs/{id}` and remains restricted to `ADMIN` and
+`AUDITOR`.
 
 Interaction features include:
 
 - light, dark, and system themes persisted locally;
 - keyboard command menu with `Ctrl/Cmd+K`;
-- responsive navigation, dialogs, toasts, skeletons, empty/error states;
+- responsive navigation, dialogs, toasts, accessible loading spinners, empty/error states;
 - live aggregated dashboard updates over SignalR;
 - Zod and React Hook Form immediate validation;
 - backend FluentValidation as the authoritative boundary;
@@ -673,6 +699,67 @@ The browser displays UTC data in `Asia/Dhaka`; the pending-item scheduler input
 is explicitly labeled Bangladesh time and is converted back to a `Z` UTC value
 before submission. Viewer access deliberately omits payloads. The API limits
 payloads and edit operations by role even if a client bypasses the UI.
+
+### Web performance behavior
+
+- The overview starts totals, worker health, queue health, and throughput reads
+  in parallel. Every panel renders its own accessible loading spinner and retry
+  state, so one slow SQL query does not block the rest of the dashboard.
+- The combined `/api/v1/dashboard` contract remains available for aggregated
+  SignalR broadcasts. Live updates hydrate the four panel caches without
+  issuing redundant browser requests.
+- React, forms, query, and UI dependencies are emitted as stable vendor chunks
+  so routine application releases do not invalidate every cached dependency.
+- SignalR loads after authentication and does not delay the login surface.
+- The throughput visualization uses a small accessible native SVG component
+  instead of shipping a general-purpose charting runtime.
+- Development Strict Mode remounts reuse the pending TanStack Query promise
+  instead of aborting one request and sending an identical replacement.
+  Production builds still cancel genuinely orphaned requests.
+- Client-disconnected API requests are classified as HTTP 499 for request
+  logging and are not emitted as unexpected HTTP 500 failures.
+- Item correlation search is debounced and the existing result table remains
+  visible while the next keyed result loads.
+- Repeated Bangladesh date and number formatting reuses module-level
+  `Intl` formatters rather than allocating formatters for every table cell.
+- Hashed `/assets` responses use one-year immutable caching. `index.html`
+  remains non-cacheable so deployments are discovered immediately.
+- JavaScript, CSS, and SVG responses support Brotli and gzip compression over
+  HTTPS.
+
+### Backend caching model
+
+Next Queue uses caching at two explicit boundaries:
+
+1. **Output cache:** authenticated, non-personalized GET responses for dashboard
+   panels, queue definitions, workers, schedules, and time-zone metadata are
+   cached after authentication and authorization. Keys vary by URL, query
+   string, and normalized role set. User profiles, queue items and payloads,
+   audit records, user events, API clients, mutations, non-200 responses, and
+   responses that renew an authentication cookie are never output-cached.
+2. **Repository cache:** `IQueueDefinitionReadRepository` is decorated by
+   `CachedQueueDefinitionReadRepository`. It stores immutable
+   `QueueDefinitionModel` values through `HybridCache`; tracked EF aggregates
+   used by commands are deliberately never cached or shared across scopes.
+
+HybridCache provides L1 memory caching and request coalescing by default, which
+prevents cache stampedes. If an `IDistributedCache` implementation is registered
+by a deployment, HybridCache automatically uses it as L2; the baseline does not
+add a SQL-backed L2 because reading cached queue configuration from the same SQL
+Server would move rather than remove database pressure.
+
+Queue create/update/enable/disable/pause/resume commands invalidate repository
+tags only after `IUnitOfWork.SaveChangesAsync` succeeds. The same endpoints evict
+queue-definition and dashboard output-cache tags. Cache invalidation failures
+are logged but do not convert an already committed database mutation into a
+false command failure. Output cache is intentionally local to each API replica;
+short lifetimes bound cross-replica staleness unless a distributed
+`IOutputCacheStore` is configured.
+
+Implementation behavior follows the Microsoft guidance for
+[HybridCache](https://learn.microsoft.com/en-us/aspnet/core/performance/caching/hybrid?view=aspnetcore-10.0)
+and
+[ASP.NET Core output caching](https://learn.microsoft.com/en-us/aspnet/core/performance/caching/output?view=aspnetcore-10.0).
 
 ## TickerQ maintenance
 

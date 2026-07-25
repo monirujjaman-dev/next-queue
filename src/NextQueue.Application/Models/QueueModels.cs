@@ -34,6 +34,21 @@ public sealed record DashboardSummary(
     IReadOnlyList<QueueHealth> Queues,
     IReadOnlyList<ThroughputPoint> Throughput);
 
+public sealed class DashboardTotals
+{
+    public long Pending { get; set; }
+    public long Processing { get; set; }
+    public long SucceededLast24Hours { get; set; }
+    public long FailedLast24Hours { get; set; }
+    public long DeadLettered { get; set; }
+}
+
+public sealed class WorkerHealth
+{
+    public int HealthyWorkers { get; set; }
+    public int StaleWorkers { get; set; }
+}
+
 public sealed class QueueHealth
 {
     public string Name { get; set; } = string.Empty;
@@ -122,6 +137,22 @@ public sealed record AuditEntry(
     string? CorrelationId,
     string? IpAddress,
     DateTime OccurredAtUtc);
+
+public sealed class AuditLogDetail
+{
+    public long Id { get; set; }
+    public Guid? UserId { get; set; }
+    public string ActorName { get; set; } = string.Empty;
+    public string Action { get; set; } = string.Empty;
+    public string EntityType { get; set; } = string.Empty;
+    public string? EntityId { get; set; }
+    public string? BeforeJson { get; set; }
+    public string? AfterJson { get; set; }
+    public string? CorrelationId { get; set; }
+    public string? TraceId { get; set; }
+    public string? IpAddress { get; set; }
+    public DateTime OccurredAtUtc { get; set; }
+}
 
 public sealed record UserEventEntry(
     long Id,

@@ -63,6 +63,35 @@ public sealed class ApiClient : AuditableEntity<Guid>
         IsEnabled = false;
         UpdatedAtUtc = utcNow;
     }
+
+    public void ReplaceQueueScopes(
+        IEnumerable<int> queueDefinitionIds,
+        DateTime utcNow)
+    {
+        ArgumentNullException.ThrowIfNull(queueDefinitionIds);
+        var requestedIds = queueDefinitionIds.ToHashSet();
+        if (requestedIds.Count == 0)
+            throw new ArgumentException(
+                "An API client must be allowed to access at least one queue.",
+                nameof(queueDefinitionIds));
+
+        foreach (var scope in QueueScopes
+                     .Where(scope => !requestedIds.Contains(scope.QueueDefinitionId))
+                     .ToArray())
+            QueueScopes.Remove(scope);
+
+        var existingIds = QueueScopes
+            .Select(scope => scope.QueueDefinitionId)
+            .ToHashSet();
+        foreach (var queueDefinitionId in requestedIds.Except(existingIds))
+            QueueScopes.Add(ApiClientQueueScope.Create(
+                Id,
+                queueDefinitionId,
+                canEnqueue: true,
+                canRead: true));
+
+        UpdatedAtUtc = utcNow;
+    }
 }
 
 public sealed class ApiClientQueueScope : Entity<long>

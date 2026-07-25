@@ -4,11 +4,11 @@ import { Counter, Trend } from "k6/metrics"
 
 const enqueueLatency = new Trend("nextqueue_enqueue_latency", true)
 const enqueueFailures = new Counter("nextqueue_enqueue_failures")
-const baseUrl = __ENV.NEXTQUEUE_BASE_URL
-const apiKey = __ENV.NEXTQUEUE_API_KEY
+const baseUrl = __ENV.NEXTQUEUE_BASE_URL || "https://localhost:7147"
+const apiKey = __ENV.NEXTQUEUE_API_KEY || "nq_e14357cb099daed6_qoqWV1JrAorY8mVckAyrJ3egEhdKh2keL2WhzuA6PTg"
 const queueName = __ENV.NEXTQUEUE_QUEUE || "LOAD.TEST"
 const rate = Number(__ENV.NEXTQUEUE_RATE || 1000)
-const duration = __ENV.NEXTQUEUE_DURATION || "15m"
+const duration = __ENV.NEXTQUEUE_DURATION || "1m"
 const runId = __ENV.NEXTQUEUE_RUN_ID || `${Date.now()}`
 
 if (!baseUrl || !apiKey)

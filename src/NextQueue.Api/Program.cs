@@ -1,6 +1,10 @@
+using System.IO.Compression;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http.Json;
+using Microsoft.AspNetCore.Http.Timeouts;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.ResponseCompression;
 using NextQueue.Api.Endpoints;
 using NextQueue.Api.Infrastructure;
 using NextQueue.Application;
@@ -31,9 +35,27 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ICurrentActor, HttpCurrentActor>();
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
+builder.Services.AddNextQueueOutputCaching(builder.Configuration);
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddSignalR();
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
+    options.MimeTypes =
+    [
+        "application/javascript",
+        "image/svg+xml",
+        "text/css",
+        "text/javascript"
+    ];
+});
+builder.Services.Configure<BrotliCompressionProviderOptions>(options =>
+    options.Level = CompressionLevel.Fastest);
+builder.Services.Configure<GzipCompressionProviderOptions>(options =>
+    options.Level = CompressionLevel.Fastest);
 builder.Services.AddAntiforgery(options =>
 {
     options.Cookie.Name = "__Host-NextQueue-XSRF";
@@ -61,10 +83,11 @@ builder.Services.AddRateLimiter(options =>
             Window = TimeSpan.FromMinutes(1),
             QueueLimit = 0
         }));
+    
     options.AddPolicy("enqueue", context => RateLimitPartition.GetTokenBucketLimiter(
         context.Request.Headers["X-API-Key"].ToString().Split('_').ElementAtOrDefault(1)
-            ?? context.User.Identity?.Name
-            ?? "anonymous",
+        ?? context.User.Identity?.Name
+        ?? "anonymous",
         _ => new TokenBucketRateLimiterOptions
         {
             TokenLimit = 2_000,
@@ -74,6 +97,7 @@ builder.Services.AddRateLimiter(options =>
             QueueLimit = 500
         }));
 });
+
 builder.Services.AddHealthChecks().AddCheck<SqlServerHealthCheck>("sql-server");
 builder.Services.AddOpenTelemetry()
     .WithTracing(tracing => tracing
@@ -85,6 +109,17 @@ builder.Services.AddOpenTelemetry()
         .AddRuntimeInstrumentation());
 if (builder.Configuration.GetValue("OperationsBroadcast:Enabled", true))
     builder.Services.AddHostedService<OperationsBroadcastService>();
+
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.Limits.MaxRequestBodySize = 5 * 1024 * 1024; // 5 MB
+    options.Limits.MaxRequestHeadersTotalSize = 32 * 1024;
+    options.Limits.MaxRequestLineSize = 8 * 1024;
+    options.Limits.MaxConcurrentConnections = 500;
+    options.Limits.MaxConcurrentUpgradedConnections = 100;
+    options.Limits.KeepAliveTimeout = TimeSpan.FromSeconds(30);
+    options.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(10);
+});
 
 var app = builder.Build();
 
@@ -106,8 +141,18 @@ app.Use(async (context, next) =>
     await next();
 });
 app.UseHttpsRedirection();
+app.UseResponseCompression();
 app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = context =>
+    {
+        context.Context.Response.Headers.CacheControl =
+            context.Context.Request.Path.StartsWithSegments("/assets")
+                ? "public,max-age=31536000,immutable"
+                : "no-cache";
+    }
+});
 app.UseRateLimiter();
 app.UseAuthentication();
 app.Use(async (context, next) =>
@@ -146,6 +191,7 @@ app.Use(async (context, next) =>
     await next();
 });
 app.UseAuthorization();
+app.UseOutputCache();
 app.UseAntiforgery();
 
 if (app.Environment.IsDevelopment())
@@ -161,7 +207,11 @@ app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthC
 app.MapHealthChecks("/health/ready").AllowAnonymous();
 app.MapHub<OperationsHub>("/hubs/operations").RequireAuthorization();
 app.MapNextQueueEndpoints();
-app.MapFallbackToFile("index.html");
+app.MapFallbackToFile("index.html", new StaticFileOptions
+{
+    OnPrepareResponse = context =>
+        context.Context.Response.Headers.CacheControl = "no-cache"
+});
 
 if (builder.Configuration.GetValue("Database:InitializeIdentityOnStartup", true))
 {

@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.OutputCaching;
 using Microsoft.EntityFrameworkCore;
 using NextQueue.Api.Infrastructure;
 using NextQueue.Application.Abstractions;
@@ -165,7 +166,8 @@ internal static class NextQueueEndpoints
             IRequestDispatcher dispatcher,
             CancellationToken cancellationToken) =>
             Results.Ok(await dispatcher.SendAsync<GetQueuesQuery, IReadOnlyList<QueueDefinitionModel>>(
-                new GetQueuesQuery(), cancellationToken)));
+                new GetQueuesQuery(), cancellationToken)))
+            .CacheOutput(OutputCachePolicyNames.QueueDefinitions);
 
         queues.MapPost("/", async (
             CreateQueueRequest request,
@@ -184,6 +186,7 @@ internal static class NextQueueEndpoints
             return Results.Created($"/api/v1/queues/{result.Name}", result);
         })
         .AddEndpointFilter<AntiforgeryEndpointFilter>()
+        .AddEndpointFilter<QueueOutputCacheEvictionFilter>()
         .RequireAuthorization(policy => policy.RequireRole(ApplicationRoles.Admin));
 
         queues.MapGet("/{queueName}", async (
@@ -197,7 +200,8 @@ internal static class NextQueueEndpoints
             if (result is null) return Results.NotFound();
             context.Response.Headers.ETag = QuoteEtag(result.RowVersion);
             return Results.Ok(result);
-        });
+        })
+        .CacheOutput(OutputCachePolicyNames.QueueDefinitions);
 
         queues.MapPut("/{queueName}", async (
             string queueName,
@@ -234,6 +238,7 @@ internal static class NextQueueEndpoints
             return Results.Ok(result);
         })
         .AddEndpointFilter<AntiforgeryEndpointFilter>()
+        .AddEndpointFilter<QueueOutputCacheEvictionFilter>()
         .RequireAuthorization(policy => policy.RequireRole(ApplicationRoles.Admin));
 
         queues.MapDelete("/{queueName}", async (
@@ -245,6 +250,7 @@ internal static class NextQueueEndpoints
                 ? Results.NoContent()
                 : Results.NotFound())
             .AddEndpointFilter<AntiforgeryEndpointFilter>()
+            .AddEndpointFilter<QueueOutputCacheEvictionFilter>()
             .RequireAuthorization(policy => policy.RequireRole(ApplicationRoles.Admin));
 
         queues.MapPost("/{queueName}/enable", async (
@@ -256,6 +262,7 @@ internal static class NextQueueEndpoints
                 ? Results.NoContent()
                 : Results.NotFound())
             .AddEndpointFilter<AntiforgeryEndpointFilter>()
+            .AddEndpointFilter<QueueOutputCacheEvictionFilter>()
             .RequireAuthorization(policy => policy.RequireRole(ApplicationRoles.Admin));
 
         queues.MapPost("/{queueName}/pause", async (
@@ -267,6 +274,7 @@ internal static class NextQueueEndpoints
                 ? Results.NoContent()
                 : Results.NotFound())
             .AddEndpointFilter<AntiforgeryEndpointFilter>()
+            .AddEndpointFilter<QueueOutputCacheEvictionFilter>()
             .RequireAuthorization(policy => policy.RequireRole(
                 ApplicationRoles.Admin, ApplicationRoles.Operator));
 
@@ -279,6 +287,7 @@ internal static class NextQueueEndpoints
                 ? Results.NoContent()
                 : Results.NotFound())
             .AddEndpointFilter<AntiforgeryEndpointFilter>()
+            .AddEndpointFilter<QueueOutputCacheEvictionFilter>()
             .RequireAuthorization(policy => policy.RequireRole(
                 ApplicationRoles.Admin, ApplicationRoles.Operator));
 
@@ -340,7 +349,34 @@ internal static class NextQueueEndpoints
             CancellationToken cancellationToken) =>
             Results.Ok(await dispatcher.SendAsync<GetDashboardQuery, DashboardSummary>(
                 new GetDashboardQuery(), cancellationToken)))
-            .RequireAuthorization();
+            .RequireAuthorization()
+            .CacheOutput(OutputCachePolicyNames.Dashboard);
+
+        var dashboard = api.MapGroup("/dashboard").RequireAuthorization();
+        dashboard.MapGet("/totals", async (
+            IRequestDispatcher dispatcher,
+            CancellationToken cancellationToken) =>
+            Results.Ok(await dispatcher.SendAsync<GetDashboardTotalsQuery, DashboardTotals>(
+                new GetDashboardTotalsQuery(), cancellationToken)))
+            .CacheOutput(OutputCachePolicyNames.Dashboard);
+        dashboard.MapGet("/workers", async (
+            IRequestDispatcher dispatcher,
+            CancellationToken cancellationToken) =>
+            Results.Ok(await dispatcher.SendAsync<GetWorkerHealthQuery, WorkerHealth>(
+                new GetWorkerHealthQuery(), cancellationToken)))
+            .CacheOutput(OutputCachePolicyNames.Dashboard);
+        dashboard.MapGet("/queues", async (
+            IRequestDispatcher dispatcher,
+            CancellationToken cancellationToken) =>
+            Results.Ok(await dispatcher.SendAsync<GetQueueHealthQuery, IReadOnlyList<QueueHealth>>(
+                new GetQueueHealthQuery(), cancellationToken)))
+            .CacheOutput(OutputCachePolicyNames.Dashboard);
+        dashboard.MapGet("/throughput", async (
+            IRequestDispatcher dispatcher,
+            CancellationToken cancellationToken) =>
+            Results.Ok(await dispatcher.SendAsync<GetThroughputQuery, IReadOnlyList<ThroughputPoint>>(
+                new GetThroughputQuery(), cancellationToken)))
+            .CacheOutput(OutputCachePolicyNames.Dashboard);
 
         var items = api.MapGroup("/items").RequireAuthorization();
         items.MapGet("/", async (
@@ -469,7 +505,8 @@ internal static class NextQueueEndpoints
             IQueueReadService readService,
             CancellationToken cancellationToken) =>
             Results.Ok(await readService.GetWorkersAsync(cancellationToken)))
-            .RequireAuthorization();
+            .RequireAuthorization()
+            .CacheOutput(OutputCachePolicyNames.Operational);
 
         api.MapGet("/schedules", () => Results.Ok(new[]
         {
@@ -477,7 +514,9 @@ internal static class NextQueueEndpoints
             new { name = "ROLLUP_QUEUE_METRICS", cron = "15 * * * * *", enabled = true, owner = "TickerQ" },
             new { name = "ARCHIVE_TERMINAL_ITEMS", cron = "0 5 * * * *", enabled = true, owner = "TickerQ" },
             new { name = "PURGE_EXPIRED_ARCHIVE", cron = "0 30 2 * * *", enabled = true, owner = "TickerQ" }
-        })).RequireAuthorization();
+        }))
+            .RequireAuthorization()
+            .CacheOutput(OutputCachePolicyNames.Reference);
 
         api.MapGet("/system/time-zone", (SystemTimeZone timeZone) =>
             Results.Ok(new
@@ -485,7 +524,9 @@ internal static class NextQueueEndpoints
                 windowsId = timeZone.WindowsId,
                 ianaId = timeZone.IanaId,
                 currentUtc = DateTime.UtcNow
-            })).RequireAuthorization();
+            }))
+            .RequireAuthorization()
+            .CacheOutput(OutputCachePolicyNames.Operational);
     }
 
     private static void MapAdministration(RouteGroupBuilder api)
@@ -498,6 +539,17 @@ internal static class NextQueueEndpoints
             IQueueReadService readService,
             CancellationToken cancellationToken) =>
             Results.Ok(await readService.GetAuditLogAsync(take ?? 50, beforeId, cancellationToken)))
+            .RequireAuthorization(policy => policy.RequireRole(
+                ApplicationRoles.Admin, ApplicationRoles.Auditor));
+
+        admin.MapGet("/audit-logs/{id:long}", async (
+            long id,
+            IQueueReadService readService,
+            CancellationToken cancellationToken) =>
+        {
+            var result = await readService.GetAuditLogDetailAsync(id, cancellationToken);
+            return result is null ? Results.NotFound() : Results.Ok(result);
+        })
             .RequireAuthorization(policy => policy.RequireRole(
                 ApplicationRoles.Admin, ApplicationRoles.Auditor));
 
@@ -532,6 +584,40 @@ internal static class NextQueueEndpoints
             CancellationToken cancellationToken) =>
             Results.Ok(await service.ListAsync(cancellationToken)))
             .RequireAuthorization(policy => policy.RequireRole(ApplicationRoles.Admin));
+
+        admin.MapPut("/api-clients/{clientId:guid}/queue-scopes", async (
+            Guid clientId,
+            UpdateApiClientQueueScopesRequest request,
+            HttpContext context,
+            IApiClientService service,
+            NextQueueDbContext dbContext,
+            CancellationToken cancellationToken) =>
+        {
+            var ifMatch = context.Request.Headers.IfMatch.ToString();
+            if (string.IsNullOrWhiteSpace(ifMatch))
+                return Results.Problem(
+                    statusCode: StatusCodes.Status428PreconditionRequired,
+                    title: "If-Match is required.");
+
+            var result = await service.UpdateQueueScopesAsync(
+                clientId,
+                request.QueueNames,
+                ifMatch.Trim().Trim('"'),
+                cancellationToken);
+            if (result is null) return Results.NotFound();
+
+            await AddUserEventAsync(
+                dbContext,
+                context,
+                "API_KEY_QUEUE_SCOPES_UPDATED",
+                true,
+                clientId.ToString(),
+                cancellationToken);
+            context.Response.Headers.ETag = QuoteEtag(result.RowVersion);
+            return Results.Ok(result);
+        })
+        .AddEndpointFilter<AntiforgeryEndpointFilter>()
+        .RequireAuthorization(policy => policy.RequireRole(ApplicationRoles.Admin));
 
         admin.MapPost("/api-clients/{clientId:guid}/rotate", async (
             Guid clientId,
@@ -822,6 +908,9 @@ internal static class NextQueueEndpoints
         string Name,
         IReadOnlyCollection<string> QueueNames,
         DateTime? ExpiresAtUtc);
+
+    private sealed record UpdateApiClientQueueScopesRequest(
+        IReadOnlyCollection<string> QueueNames);
 
     private sealed record RotateApiClientRequest(DateTime? ExpiresAtUtc);
 

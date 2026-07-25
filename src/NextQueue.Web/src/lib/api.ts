@@ -14,17 +14,43 @@ export class ApiError extends Error {
 }
 
 let antiforgeryToken: string | undefined
+let antiforgeryTokenRequest: Promise<string> | undefined
 
 export function resetAntiforgeryToken() {
   antiforgeryToken = undefined
+  antiforgeryTokenRequest = undefined
+}
+
+type QueryRequestContext = {
+  readonly signal: AbortSignal
+}
+
+/**
+ * Strict Mode deliberately detaches and reattaches query observers during
+ * development. Avoid consuming TanStack Query's abort signal in that mode so
+ * the pending request remains cached and the remount reuses the same promise.
+ * Production builds still cancel requests that no longer have an observer.
+ */
+export function queryRequestOptions(context: QueryRequestContext): RequestInit {
+  return import.meta.env.DEV ? {} : { signal: context.signal }
 }
 
 async function getAntiforgeryToken() {
   if (antiforgeryToken) return antiforgeryToken
-  const response = await fetch("/api/v1/auth/antiforgery", { credentials: "include" })
-  if (!response.ok) throw new ApiError("Unable to initialize a secure session.", response.status)
-  antiforgeryToken = (await response.json() as { token: string }).token
-  return antiforgeryToken
+  if (!antiforgeryTokenRequest) {
+    antiforgeryTokenRequest = fetch(
+      "/api/v1/auth/antiforgery",
+      { credentials: "include" },
+    ).then(async (response) => {
+      if (!response.ok)
+        throw new ApiError("Unable to initialize a secure session.", response.status)
+      antiforgeryToken = (await response.json() as { token: string }).token
+      return antiforgeryToken
+    }).finally(() => {
+      antiforgeryTokenRequest = undefined
+    })
+  }
+  return antiforgeryTokenRequest
 }
 
 export async function api<T>(
@@ -32,6 +58,7 @@ export async function api<T>(
   options: RequestInit & { mutation?: boolean } = {},
 ): Promise<T> {
   const headers = new Headers(options.headers)
+  if (!headers.has("Accept")) headers.set("Accept", "application/json")
   if (options.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json")
   if (options.mutation) headers.set("X-XSRF-TOKEN", await getAntiforgeryToken())
 
@@ -103,21 +130,29 @@ export type QueueHealth = {
   averageDurationMilliseconds: number
 }
 
-export type Dashboard = {
+export type DashboardTotals = {
   pending: number
   processing: number
   succeededLast24Hours: number
   failedLast24Hours: number
   deadLettered: number
+}
+
+export type WorkerHealth = {
   healthyWorkers: number
   staleWorkers: number
+}
+
+export type ThroughputPoint = {
+  bucketStartUtc: string
+  enqueued: number
+  succeeded: number
+  failed: number
+}
+
+export type Dashboard = DashboardTotals & WorkerHealth & {
   queues: QueueHealth[]
-  throughput: Array<{
-    bucketStartUtc: string
-    enqueued: number
-    succeeded: number
-    failed: number
-  }>
+  throughput: ThroughputPoint[]
 }
 
 export type QueueItem = {
@@ -181,4 +216,23 @@ export type ApiClientSummary = {
   lastUsedAtUtc?: string
   createdAtUtc: string
   queueNames: string[]
+  rowVersion: string
+}
+
+export type AuditEntry = {
+  id: number
+  actorName: string
+  action: string
+  entityType: string
+  entityId?: string
+  correlationId?: string
+  ipAddress?: string
+  occurredAtUtc: string
+}
+
+export type AuditLogDetail = AuditEntry & {
+  userId?: string
+  beforeJson?: string
+  afterJson?: string
+  traceId?: string
 }

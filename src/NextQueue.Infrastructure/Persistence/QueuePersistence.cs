@@ -29,6 +29,54 @@ internal sealed class QueueDefinitionRepository(NextQueueDbContext dbContext)
             .ToListAsync(cancellationToken);
 }
 
+internal sealed class QueueDefinitionReadRepository(NextQueueDbContext dbContext)
+    : IQueueDefinitionReadRepository
+{
+    public async Task<QueueDefinitionModel?> FindByNameAsync(
+        string normalizedName,
+        CancellationToken cancellationToken)
+    {
+        var queue = await dbContext.QueueDefinitions
+            .AsNoTracking()
+            .SingleOrDefaultAsync(
+                x => x.Name == normalizedName,
+                cancellationToken);
+        return queue is null ? null : ToModel(queue);
+    }
+
+    public async Task<IReadOnlyList<QueueDefinitionModel>> ListAsync(
+        CancellationToken cancellationToken)
+    {
+        var queues = await dbContext.QueueDefinitions
+            .AsNoTracking()
+            .OrderBy(x => x.Name)
+            .ToListAsync(cancellationToken);
+        return queues.Select(ToModel).ToArray();
+    }
+
+    private static QueueDefinitionModel ToModel(QueueDefinition queue) =>
+        new(
+            queue.Id,
+            queue.Name,
+            queue.DisplayName,
+            queue.Description,
+            queue.ProcessingMode,
+            queue.IsEnabled,
+            queue.IsPaused,
+            queue.MaxConcurrency,
+            queue.BatchSize,
+            queue.LeaseSeconds,
+            queue.HeartbeatSeconds,
+            queue.MaxAttempts,
+            queue.BackoffStrategy,
+            queue.InitialRetryDelaySeconds,
+            queue.MaximumRetryDelaySeconds,
+            queue.PayloadLimitBytes,
+            queue.HotRetentionDays,
+            queue.ArchiveRetentionDays,
+            Convert.ToBase64String(queue.RowVersion));
+}
+
 internal sealed class UnitOfWork(
     NextQueueDbContext dbContext,
     SqlConnectionFactory connectionFactory) : IUnitOfWork

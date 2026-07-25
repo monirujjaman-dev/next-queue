@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -35,6 +36,39 @@ public sealed class SecurityBoundaryTests : IClassFixture<NextQueueApiFactory>
         Assert.Null(response.Headers.Location);
     }
 
+    [Theory]
+    [InlineData("/api/v1/dashboard/totals")]
+    [InlineData("/api/v1/dashboard/workers")]
+    [InlineData("/api/v1/dashboard/queues")]
+    [InlineData("/api/v1/dashboard/throughput")]
+    public async Task DashboardPanels_RequireAuthentication(string path)
+    {
+        var response = await _client.GetAsync(path);
+
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Null(response.Headers.Location);
+    }
+
+    [Fact]
+    public async Task AuditLogDetail_RequiresAuthentication()
+    {
+        var response = await _client.GetAsync("/api/v1/admin/audit-logs/1");
+
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Null(response.Headers.Location);
+    }
+
+    [Fact]
+    public async Task ApiClientQueueScopeUpdate_RejectsAnonymousCallers()
+    {
+        var response = await _client.PutAsJsonAsync(
+            $"/api/v1/admin/api-clients/{Guid.NewGuid()}/queue-scopes",
+            new { queueNames = new[] { "ORDERS.PROCESS" } });
+
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Null(response.Headers.Location);
+    }
+
     [Fact]
     public async Task SecurityHeaders_ArePresent()
     {
@@ -58,6 +92,34 @@ public sealed class SecurityBoundaryTests : IClassFixture<NextQueueApiFactory>
             });
 
         Assert.Equal(System.Net.HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task ProductionAssets_AreCompressedAndImmutable()
+    {
+        var indexResponse = await _client.GetAsync("/");
+        indexResponse.EnsureSuccessStatusCode();
+        Assert.True(indexResponse.Headers.CacheControl?.NoCache);
+
+        var index = await indexResponse.Content.ReadAsStringAsync();
+        var assetPath = Regex.Match(
+            index,
+            "src=\"(?<path>/assets/[^\"]+\\.js)\"",
+            RegexOptions.CultureInvariant).Groups["path"].Value;
+        Assert.NotEmpty(assetPath);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, assetPath);
+        request.Headers.AcceptEncoding.ParseAdd("br");
+        var assetResponse = await _client.SendAsync(request);
+
+        assetResponse.EnsureSuccessStatusCode();
+        Assert.True(assetResponse.Headers.CacheControl?.Public);
+        Assert.Equal(TimeSpan.FromDays(365), assetResponse.Headers.CacheControl?.MaxAge);
+        Assert.Contains(
+            "immutable",
+            assetResponse.Headers.CacheControl?.Extensions
+                .Select(extension => extension.Name) ?? []);
+        Assert.Contains("br", assetResponse.Content.Headers.ContentEncoding);
     }
 }
 

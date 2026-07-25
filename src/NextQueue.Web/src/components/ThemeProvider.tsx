@@ -2,17 +2,31 @@ import * as React from "react"
 
 type Theme = "light" | "dark" | "system"
 
-const ThemeContext = React.createContext<{
+type ThemeContextValue = {
   theme: Theme
   setTheme: (theme: Theme) => void
-}>({ theme: "system", setTheme: () => undefined })
+}
+
+const ThemeContext = React.createContext<ThemeContextValue>({
+  theme: "system",
+  setTheme: () => undefined,
+})
+
+function getInitialTheme(): Theme {
+  const stored = localStorage.getItem("nextqueue-theme")
+  return stored === "light" || stored === "dark" || stored === "system"
+    ? stored
+    : "system"
+}
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setTheme] = React.useState<Theme>(
-    () => (localStorage.getItem("nextqueue-theme") as Theme | null) ?? "system",
-  )
+  const [theme, setThemeState] = React.useState<Theme>(getInitialTheme)
+  const setTheme = React.useCallback((nextTheme: Theme) => {
+    localStorage.setItem("nextqueue-theme", nextTheme)
+    setThemeState(nextTheme)
+  }, [])
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)")
     const apply = () => {
       const dark = theme === "dark" || (theme === "system" && media.matches)
@@ -20,12 +34,13 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       document.documentElement.style.colorScheme = dark ? "dark" : "light"
     }
     apply()
+    if (theme !== "system") return
     media.addEventListener("change", apply)
-    localStorage.setItem("nextqueue-theme", theme)
     return () => media.removeEventListener("change", apply)
   }, [theme])
 
-  return <ThemeContext.Provider value={{ theme, setTheme }}>{children}</ThemeContext.Provider>
+  const value = React.useMemo(() => ({ theme, setTheme }), [setTheme, theme])
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
 }
 
 // oxlint-disable-next-line react/only-export-components
