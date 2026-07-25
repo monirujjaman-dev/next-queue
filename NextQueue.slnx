@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/NextQueue.Api/NextQueue.Api.csproj" />
+    <Project Path="src/NextQueue.Application/NextQueue.Application.csproj" />
+    <Project Path="src/NextQueue.Domain/NextQueue.Domain.csproj" />
+    <Project Path="src/NextQueue.Infrastructure/NextQueue.Infrastructure.csproj" />
+    <Project Path="src/NextQueue.Processing.Abstractions/NextQueue.Processing.Abstractions.csproj" />
+    <Project Path="src/NextQueue.Worker/NextQueue.Worker.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NextQueue.Api.Tests/NextQueue.Api.Tests.csproj" />
+    <Project Path="tests/NextQueue.Architecture.Tests/NextQueue.Architecture.Tests.csproj" />
+    <Project Path="tests/NextQueue.Domain.UnitTests/NextQueue.Domain.UnitTests.csproj" />
+    <Project Path="tests/NextQueue.Infrastructure.IntegrationTests/NextQueue.Infrastructure.IntegrationTests.csproj" />
+  </Folder>
+</Solution>

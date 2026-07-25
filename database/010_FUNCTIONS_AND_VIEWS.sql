@@ -1,0 +1,99 @@
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+GO
+
+CREATE OR ALTER FUNCTION [NQ].[FN_RETRY_DELAY_SECONDS]
+(
+    @BACKOFF_STRATEGY tinyint,
+    @ATTEMPT int,
+    @INITIAL_DELAY_SECONDS int,
+    @MAXIMUM_DELAY_SECONDS int
+)
+RETURNS int
+AS
+BEGIN
+    DECLARE @MULTIPLIER bigint =
+        CASE @BACKOFF_STRATEGY
+            WHEN 1 THEN 1
+            WHEN 2 THEN IIF(@ATTEMPT < 1, 1, @ATTEMPT)
+            WHEN 3 THEN
+                CASE
+                    WHEN @ATTEMPT <= 1 THEN 1
+                    WHEN @ATTEMPT >= 31 THEN 1073741824
+                    ELSE CONVERT(bigint, POWER(CONVERT(float, 2), @ATTEMPT - 1))
+                END
+            ELSE 1
+        END;
+    DECLARE @RESULT bigint = CONVERT(bigint, @INITIAL_DELAY_SECONDS) * @MULTIPLIER;
+    RETURN CONVERT(int, IIF(@RESULT > @MAXIMUM_DELAY_SECONDS, @MAXIMUM_DELAY_SECONDS, @RESULT));
+END;
+GO
+
+CREATE OR ALTER VIEW [NQ].[VW_QUEUE_HEALTH]
+AS
+SELECT
+    q.[NAME] AS [QueueName],
+    q.[IS_PAUSED] AS [IsPaused],
+    SUM(CASE WHEN qi.[STATUS] = 1 THEN 1 ELSE 0 END) AS [Pending],
+    SUM(CASE WHEN qi.[STATUS] = 2 THEN 1 ELSE 0 END) AS [Processing],
+    SUM(CASE WHEN qi.[STATUS] = 4 THEN 1 ELSE 0 END) AS [DeadLettered],
+    CONVERT(float,
+        COALESCE(
+            100.0 * SUM(CASE WHEN qi.[STATUS] = 3 THEN 1 ELSE 0 END) /
+            NULLIF(SUM(CASE WHEN qi.[STATUS] IN (3, 4) THEN 1 ELSE 0 END), 0),
+            100.0)) AS [SuccessRate],
+    CONVERT(float, COALESCE(AVG(CONVERT(float, a.[DURATION_MILLISECONDS])), 0)) AS [AverageDurationMilliseconds]
+FROM [NQ].[QUEUE_DEFINITION] q
+LEFT JOIN [NQ].[QUEUE_ITEM] qi ON qi.[QUEUE_DEFINITION_ID] = q.[ID]
+LEFT JOIN [NQ].[QUEUE_ITEM_ATTEMPT] a
+    ON a.[QUEUE_ITEM_ID] = qi.[ID] AND a.[STATUS] = 2
+GROUP BY q.[NAME], q.[IS_PAUSED];
+GO
+
+CREATE OR ALTER VIEW [NQ].[VW_QUEUE_THROUGHPUT]
+AS
+SELECT
+    [BUCKET_START_UTC] AS [BucketStartUtc],
+    [QUEUE_DEFINITION_ID] AS [QueueDefinitionId],
+    [ENQUEUED_COUNT] AS [Enqueued],
+    [SUCCEEDED_COUNT] AS [Succeeded],
+    [FAILED_COUNT] AS [Failed],
+    [DEAD_LETTERED_COUNT] AS [DeadLettered],
+    [TOTAL_DURATION_MILLISECONDS] AS [TotalDurationMilliseconds]
+FROM [NQ].[QUEUE_METRIC_MINUTE];
+GO
+
+CREATE OR ALTER VIEW [NQ].[VW_DEAD_LETTER]
+AS
+SELECT
+    qi.[PUBLIC_ID] AS [QueueItemId],
+    q.[NAME] AS [QueueName],
+    qi.[MESSAGE_TYPE] AS [MessageType],
+    qi.[ATTEMPT_COUNT] AS [AttemptCount],
+    qi.[LAST_ERROR_CODE] AS [LastErrorCode],
+    qi.[LAST_ERROR_MESSAGE] AS [LastErrorMessage],
+    qi.[ENQUEUED_AT_UTC] AS [EnqueuedAtUtc],
+    qi.[COMPLETED_AT_UTC] AS [DeadLetteredAtUtc]
+FROM [NQ].[QUEUE_ITEM] qi
+INNER JOIN [NQ].[QUEUE_DEFINITION] q ON q.[ID] = qi.[QUEUE_DEFINITION_ID]
+WHERE qi.[STATUS] = 4;
+GO
+
+CREATE OR ALTER VIEW [NQ].[VW_WORKER_STATUS]
+AS
+SELECT
+    [ID] AS [WorkerInstanceId],
+    [NAME] AS [Name],
+    [MACHINE_NAME] AS [MachineName],
+    [VERSION] AS [Version],
+    [MAX_CONCURRENCY] AS [MaxConcurrency],
+    [ACTIVE_COUNT] AS [ActiveCount],
+    [STARTED_AT_UTC] AS [StartedAtUtc],
+    [LAST_HEARTBEAT_AT_UTC] AS [LastHeartbeatAtUtc],
+    CAST(CASE
+        WHEN [STOPPED_AT_UTC] IS NOT NULL THEN 0
+        WHEN [LAST_HEARTBEAT_AT_UTC] < DATEADD(SECOND, -30, SYSUTCDATETIME()) THEN 0
+        ELSE 1
+    END AS bit) AS [IsHealthy]
+FROM [NQ].[WORKER_INSTANCE];
+GO

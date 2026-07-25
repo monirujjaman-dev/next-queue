@@ -1,0 +1,14 @@
+**/bin/
+**/obj/
+**/logs/
+**/TestResults/
+**/coverage/
+src/NextQueue.Web/node_modules/
+src/NextQueue.Api/wwwroot/assets/
+.env
+*.user
+*.suo
+*.pfx
+*.snk
+.vs/
+.vscode/

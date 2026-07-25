@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nextqueue-config
+  namespace: next-queue
+data:
+  ASPNETCORE_ENVIRONMENT: "Production"
+  DOTNET_ENVIRONMENT: "Production"
+  ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+  Database__ApplyMigrationsOnStartup: "false"
+  Database__InitializeIdentityOnStartup: "true"
+  DefaultTimeZone: "Bangladesh Standard Time"
+  Worker__MaxConcurrency: "0"
+  Worker__MinimumPollMilliseconds: "100"
+  Worker__MaximumPollMilliseconds: "5000"
